@@ -39,6 +39,22 @@ test('all four contexts use server-owned prompts and omit private profile answer
  assert.ok(!calls[2].instructions.includes('300 per month'));
 });
 
+test('Jetstream sends the same study contract through chat completions', async t => {
+ let call;
+ const post=await serve(t,{
+  provider:'jetstream',model:'gpt-oss-120b',
+  client:{chat:{completions:{create:async body=>{call=body;return {choices:[{finish_reason:'stop',message:{content:JSON.stringify({text:'I can help.\\n**Please answer:**',questions:['1. How many days?'],finished:false})}}]};}}}},
+ });
+ const response=await post(payload);
+ assert.equal(response.status,200);
+ assert.deepEqual(response.body,{text:'I can help.\nPlease answer:',questions:['How many days?'],finished:false});
+ assert.equal(call.model,'gpt-oss-120b');
+ assert.match(call.messages[0].content,/Use Batch Clarification/);
+ assert.deepEqual(call.messages.slice(1),[{role:'user',content:'Help plan a trip.'}]);
+ assert.equal(call.response_format.type,'json_schema');
+ assert.equal(call.response_format.json_schema.schema.properties.questions.maxItems,6);
+});
+
 test('refusals preserve the exact question and batch never asks another list', async t => {
  let captured;
  const post=await serve(t,{client:{responses:{create:async body=>{captured=body;return result({text:'You can answer the remaining questions.',questions:[],finished:false});}}}});

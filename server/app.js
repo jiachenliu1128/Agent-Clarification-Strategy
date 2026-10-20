@@ -23,7 +23,7 @@ export function validate(body) {
   return contexts[body.scenarioId];
 }
 
-export function createApp({ client, model = 'gpt-4.1-mini' } = {}) {
+export function createApp({ client, model = 'gpt-4.1-mini', provider = 'openai' } = {}) {
   const app = express();
   app.disable('x-powered-by');
   app.use('/api', (req, res, next) => {
@@ -45,28 +45,46 @@ export function createApp({ client, model = 'gpt-4.1-mini' } = {}) {
     const maxQuestions = context.strategy === 'batch' ? (asked ? 0 : remaining) : Math.min(1, remaining);
     const instructions = `${prompts[context.strategy]}\n\nScenario: ${context.description}
 This is a fictional research role-play. Only use participant details actually disclosed in the conversation. Never infer withheld profile answers. Financial content is educational, not professional financial advice. Do not invent current prices, rates, or verified market data.
-Return JSON matching the schema. Put all clarification questions exclusively in questions, not in text. text contains a brief introduction, acknowledgment, or recommendation. finished is true when providing a recommendation or honoring a request to stop; otherwise false. No questions when finished is true.
+Return JSON matching the schema. Put all clarification questions exclusively in questions, not in text. text contains a brief introduction, acknowledgment, or recommendation. Write text as plain text with real line breaks, not Markdown or literal backslash-n sequences. finished is true when providing a recommendation or honoring a request to stop; otherwise false. No questions when finished is true.
 You have ${remaining} questions left, and may ask at most ${maxQuestions} in this response. Never repeat a declined question.
 UI refusal events include the exact declined question. For batch, a refusal of ONE question is not submission of all answers: acknowledge it, return questions: [], finished: false, and let the user answer the remaining questions. If every batch question has been refused, or the user asks to proceed, provide a recommendation with stated limitations and finished: true. Do not introduce new batch questions. For sequential, skip the declined information and ask the next relevant question within budget, or finish if enough information is available.
 If the user requests proceeding or stopping, return no questions. Continue to support follow-up messages after a recommendation without restarting clarification.`;
     try {
-      const response = await client.responses.create({
-        model, store: false, instructions, max_output_tokens: 2200,
-        input: messages.map(m => ({ role: m.role, content: [m.refusedQuestion ? `Regarding question: ${m.refusedQuestion}` : '', m.text, ...(m.questions || [])].filter(Boolean).join('\n') })),
-        text: { format: { type: 'json_schema', name: 'study_reply', strict: true, schema: {
+      const input = messages.map(m => ({ role: m.role, content: [m.refusedQuestion ? `Regarding question: ${m.refusedQuestion}` : '', m.text, ...(m.questions || [])].filter(Boolean).join('\n') }));
+      const schema = {
           type: 'object', additionalProperties: false,
           properties: { text: { type: 'string' }, questions: { type: 'array', items: { type: 'string' }, maxItems: maxQuestions }, finished: { type: 'boolean' } },
           required: ['text', 'questions', 'finished'],
-        } } },
-      });
-      if (response.status !== 'completed' || !response.output_text) throw new Error('Incomplete model output');
-      const reply = JSON.parse(response.output_text);
+        };
+      let outputText;
+      if (provider === 'jetstream') {
+        const completion = await client.chat.completions.create({
+          model,
+          messages: [{ role: 'system', content: instructions }, ...input],
+          max_tokens: 2200,
+          response_format: { type: 'json_schema', json_schema: { name: 'study_reply', strict: true, schema } },
+        });
+        if (completion.choices?.[0]?.finish_reason !== 'stop') throw new Error('Incomplete model output');
+        outputText = completion.choices[0].message?.content;
+      } else {
+        const response = await client.responses.create({
+          model, store: false, instructions, max_output_tokens: 2200,
+          input,
+          text: { format: { type: 'json_schema', name: 'study_reply', strict: true, schema } },
+        });
+        if (response.status !== 'completed') throw new Error('Incomplete model output');
+        outputText = response.output_text;
+      }
+      if (!outputText) throw new Error('Incomplete model output');
+      const reply = JSON.parse(outputText);
+      if (typeof reply.text === 'string') reply.text = reply.text.replace(/\\n/g, '\n').replace(/\*\*([^*]+)\*\*/g, '$1');
+      if (Array.isArray(reply.questions)) reply.questions = reply.questions.map(q => typeof q === 'string' ? q.replace(/^\s*\d+[.)]\s*/, '').trim() : q);
       if (typeof reply.text !== 'string' || typeof reply.finished !== 'boolean' || !Array.isArray(reply.questions) || reply.questions.length > maxQuestions || !reply.questions.every(q => validString(q, 2000) && q.trim()) || (reply.finished && reply.questions.length) || (!reply.text.trim() && !reply.questions.length)) throw new Error('Invalid model output');
       res.json(reply);
     } catch (error) {
       // Never return or log SDK error bodies, request headers, keys, or transcripts.
       const status = error.status === 429 ? 429 : error.status === 401 ? 502 : error.name === 'APIConnectionTimeoutError' ? 504 : 502;
-      const message = status === 429 ? 'OpenAI rate or quota limit reached. Check billing or try again later.' : error.status === 401 ? 'OpenAI rejected the API key. Check .env and restart the backend.' : status === 504 ? 'The assistant timed out. Please retry.' : 'The assistant could not respond. Check the backend connection and model configuration, then retry.';
+      const message = status === 429 ? `${provider === 'jetstream' ? 'Jetstream' : 'OpenAI'} rate or quota limit reached. Try again later.` : error.status === 401 ? provider === 'jetstream' ? 'Jetstream denied access. Confirm this VM can use the inference service.' : 'OpenAI rejected the API key. Check .env and restart the backend.' : status === 504 ? 'The assistant timed out. Please retry.' : 'The assistant could not respond. Check the backend connection and model configuration, then retry.';
       res.status(status).json({ error: message });
     }
   });

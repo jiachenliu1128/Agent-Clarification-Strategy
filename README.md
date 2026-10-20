@@ -11,7 +11,7 @@ React + Vite frontend with a Node.js / Express backend and OpenAI Responses API.
 npm run setup
 ```
 
-The setup script works without an existing `node_modules` directory. It checks the Node version, installs locked dependencies with `npm ci`, creates `.env` from `.env.example` without overwriting existing settings, and builds the webpage. Installation requires internet access. If it fails, resolve the reported error and rerun the command. Stop development servers before reinstalling dependencies.
+The setup script works without an existing `node_modules` directory. It checks the Node version, installs locked dependencies with `npm ci`, creates an empty `.env` if one does not exist, and builds the webpage. Add `OPENAI_API_KEY` to `.env` to enable AI chat. Installation requires internet access. If it fails, resolve the reported error and rerun the command. Stop development servers before reinstalling dependencies.
 
 3. Start local development:
 
@@ -53,7 +53,7 @@ The model controls completion via `finished`; no question-mark parsing is used. 
 
 ## Data and scope
 
-`.env` and its variants are gitignored; `.env.example` is safe to commit. Never use a `VITE_` prefix for the key. The backend serves only `dist/`, binds to loopback, limits request size and transcript length, validates messages, rejects unrelated browser origins, and sanitizes error responses. It does not log keys or transcripts.
+`.env` and its variants are gitignored. Never use a `VITE_` prefix for the key. The backend serves only `dist/`, binds to loopback, limits request size and transcript length, validates messages, rejects unrelated browser origins, and sanitizes error responses. It does not log keys or transcripts.
 
 Chat history is sent through the Node backend to OpenAI on each turn. Survey answers are sent to the local results API, not to OpenAI. Current progress is cached in browser sessionStorage; submitted rounds are also saved in local SQLite and can be exported. SQLite stores submitted rounds locally; there is no participant authentication. The transcript is client-supplied: for a controlled/public study, add authenticated sessions and server-owned history, rate limits, participant consent and durable storage as needed. `store: false` is a Responses API setting, not a blanket promise about provider data retention.
 

@@ -1,4 +1,4 @@
-import { copyFileSync, constants } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 export function supportedNode(version) {
   const [major, minor] = version.split('.').map(Number);
@@ -6,7 +6,7 @@ export function supportedNode(version) {
 }
 export function createEnvironment(root) {
   try {
-    copyFileSync(join(root, '.env.example'), join(root, '.env'), constants.COPYFILE_EXCL);
+    writeFileSync(join(root, '.env'), '', { flag: 'wx' });
     return true;
   } catch (error) {
     if (error.code === 'EEXIST') return false;

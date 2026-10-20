@@ -11,11 +11,14 @@
     "dev:client": "vite",
     "start": ".venv/bin/python -m backend.server",
     "test": "npm run test:backend && npm run test:frontend",
-    "test:backend": ".venv/bin/python -m unittest discover -s tests/backend -v",
+    "test:backend": ".venv/bin/python -m unittest discover -s tests/backend -v && node --test tests/backend/*.test.js",
     "test:frontend": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "npm run test:backend && vitest run --coverage",
-    "agent": ".venv/bin/python -m backend.cli"
+    "agent": ".venv/bin/python -m backend.cli",
+    "export": "node scripts/export-results.js",
+    "share": "node scripts/share.js",
+    "setup": "node scripts/setup.js"
   },
   "dependencies": {
     "lucide-react": "^0.468.0",

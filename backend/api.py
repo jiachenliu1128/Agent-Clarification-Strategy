@@ -3,9 +3,12 @@
 Creates the FastAPI app, validates incoming chat requests, selects the study
 condition, and returns structured replies. It also bounds request bodies,
 checks browser origins, and serves the built frontend from dist/. Web history
-is supplied by the browser; this file does not implement participant storage."""
+is supplied by the browser; submitted reflections are saved to local SQLite."""
 
+from contextlib import asynccontextmanager, contextmanager
+from datetime import datetime, timezone
 import os
+from threading import Lock
 from typing import Annotated, Literal
 
 from fastapi import FastAPI, Request
@@ -17,8 +20,9 @@ from starlette.concurrency import run_in_threadpool
 
 from .agent import ClarificationAgent
 from .config import ROOT, Settings, load_prompts
-from .models import Message
+from .models import Message, ResultRequest
 from .provider import ChatCompletionsProvider, ProviderError
+from .storage import ResultConflict, ResultStore
 # Study IDs select only the condition; task context comes from user messages.
 STUDY_STRATEGIES = {
     "paris": "batch",
@@ -71,7 +75,34 @@ class RequestBoundary:
         await self.app(scope, receive, no_store)
 
 
-def create_app(*, provider=None, settings=None, allowed_origins=None, dist_dir=None):
+class ChatCapacity:
+    """Retain main's process-local daily and concurrent request caps."""
+    def __init__(self, daily_limit=2000, concurrent_limit=6, today=None):
+        self.daily_limit, self.concurrent_limit = daily_limit, concurrent_limit
+        self.today = today or (lambda: datetime.now(timezone.utc).date())
+        self.day, self.calls, self.active = None, 0, 0
+        self.lock = Lock()
+
+    @contextmanager
+    def claim(self):
+        # Hold the lock only while updating counters, never during model I/O.
+        with self.lock:
+            day = self.today()
+            if day != self.day:
+                self.day, self.calls = day, 0
+            if self.active >= self.concurrent_limit or self.calls >= self.daily_limit:
+                raise ProviderError("Study capacity reached. Please try again later.", 429)
+            self.calls += 1
+            self.active += 1
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.active -= 1
+
+
+def create_app(*, provider=None, settings=None, allowed_origins=None, dist_dir=None,
+               store=None, daily_chat_limit=2000, max_concurrent_chats=6):
     """Build an app without starting a listener; dependencies can be injected in tests."""
     settings = Settings.from_env() if settings is None else settings
     provider = ChatCompletionsProvider(settings) if provider is None else provider
@@ -79,20 +110,50 @@ def create_app(*, provider=None, settings=None, allowed_origins=None, dist_dir=N
     # Agents are stateless and can be shared across requests. Each request supplies
     # its own browser history; this is not server-owned participant session storage.
     agents = {s: ClarificationAgent(provider, s, config=config) for s in ("sequential", "batch")}
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    @asynccontextmanager
+    async def lifespan(app):
+        # Production owns its database connection. Injected stores belong to tests
+        # or callers, so this app must not close them on their behalf.
+        owned_store = ResultStore() if store is None else None
+        app.state.store = owned_store if owned_store is not None else store
+        try:
+            yield
+        finally:
+            if owned_store is not None:
+                owned_store.close()
+
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    app.state.store = store
+    capacity = ChatCapacity(daily_chat_limit, max_concurrent_chats)
     defaults = {"http://localhost:5173", "http://127.0.0.1:5173"}
     origins = defaults | {x.strip() for x in os.getenv("ALLOWED_ORIGINS", "").split(",") if x.strip()}
+    if os.getenv("PUBLIC_ORIGIN"):
+        origins.add(os.environ["PUBLIC_ORIGIN"].strip())
     app.add_middleware(RequestBoundary, allowed_origins=origins if allowed_origins is None else set(allowed_origins))
 
     @app.exception_handler(RequestValidationError)
     async def invalid_request(request, error):
         # Default validation errors can echo participant input; keep them generic.
-        return JSONResponse({"error": "Invalid scenario, messages, or JSON request."}, 400)
+        return JSONResponse({"error": "Invalid request fields or JSON."}, 400)
 
     @app.get("/api/health")
     def health():
         # This is process liveness/configuration, not an upstream readiness probe.
         return {"ok": True, "configured": True, "model": settings.model}
+
+    @app.post("/api/results")
+    def save_results(body: ResultRequest):
+        if body.result.condition != STUDY_STRATEGIES[body.result.scenario]:
+            return JSONResponse({"error": "Invalid scenario or condition."}, 400)
+        if app.state.store is None:
+            return JSONResponse({"error": "Result storage is unavailable. Please retry later."}, 503)
+        try:
+            return app.state.store.save(str(body.participantId), body.result.model_dump())
+        except ResultConflict:
+            return JSONResponse({"error": "This scenario was already submitted with different answers."}, 409)
+        except Exception:
+            # Database paths and participant data must not appear in error bodies.
+            return JSONResponse({"error": "Could not save your responses. Please retry."}, 503)
 
     @app.post("/api/chat")
     async def chat(body: ChatRequest):
@@ -100,7 +161,8 @@ def create_app(*, provider=None, settings=None, allowed_origins=None, dist_dir=N
         try:
             # Model HTTP calls are synchronous; keep them off the async event loop
             # so one participant does not block unrelated request handling.
-            result = await run_in_threadpool(agents[strategy].reply, body.messages)
+            with capacity.claim():
+                result = await run_in_threadpool(agents[strategy].reply, body.messages)
             return result.model_dump()
         except ValueError:
             return JSONResponse({"error": "Invalid conversation history."}, 400)

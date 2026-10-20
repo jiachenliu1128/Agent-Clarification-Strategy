@@ -7,7 +7,7 @@ constraints before any request reaches the model."""
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StringConstraints, UUID4, field_validator, model_validator
 
 Question = Annotated[str, StringConstraints(strict=True, strip_whitespace=True, min_length=1, max_length=2000)]
 Text = Annotated[str, StringConstraints(strict=True, max_length=12000)]
@@ -50,6 +50,37 @@ class Reply(BaseModel):
         if not self.text.strip() and not self.questions:
             raise ValueError("Empty model response.")
         return self
+
+
+class StudyResult(BaseModel):
+    """A submitted reflection; preserve the browser transcript for grouped exports."""
+    scenario: Literal["paris", "tokyo", "retirement", "chicago"]
+    condition: Literal["batch", "sequential"]
+    messages: list[dict] = Field(min_length=1, max_length=80)
+    ratings: dict[str, StrictInt]
+    comment: Annotated[str, StringConstraints(strict=True, max_length=10000)]
+
+    @field_validator("messages")
+    @classmethod
+    def validate_transcript(cls, messages):
+        # A saved conversation can end with either role, unlike a chat request.
+        # Validate each turn without removing presentation fields such as auto.
+        for message in messages:
+            Message.model_validate(message)
+        return messages
+
+    @field_validator("ratings")
+    @classmethod
+    def complete_ratings(cls, ratings):
+        if set(ratings) != {str(i) for i in range(6)} or any(not 1 <= value <= 5 for value in ratings.values()):
+            raise ValueError("Please complete all six ratings.")
+        return ratings
+
+
+class ResultRequest(BaseModel):
+    """Anonymous participant ID and one completed or early-ended study round."""
+    participantId: UUID4
+    result: StudyResult
 
 
 def validate_history(messages: list[Message]):

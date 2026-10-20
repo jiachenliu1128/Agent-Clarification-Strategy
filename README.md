@@ -17,6 +17,8 @@ Set `LLM_BASE_URL` to your inference server's `/v1` URL and `LLM_MODEL` to its e
 
 The CS 562 VM serves the frontend/backend and calls Jetstream’s managed GPU service. No GPU or model download is needed on this VM. Direct inference access is restricted to Jetstream/IU Research Cloud networks; run the CLI over SSH on the VM. A direct call from a laptop may return 401. Nothing here opens public ports or starts a persistent service automatically.
 
+Alternatively, after installing Python 3.12+ and a supported Node runtime, run `npm run setup`. It creates or reuses `.venv`, installs `requirements.lock`, installs the locked frontend dependencies, creates an empty `.env` without overwriting existing settings, and builds the UI. Set `PYTHON` if your Python executable has a different name.
+
 ## Talk to either agent from the CLI
 
 From the repo root, after configuring a working inference endpoint:
@@ -88,6 +90,7 @@ backend/cli.py         Interactive and one-shot CLI
 backend/api.py         HTTP API and static frontend serving
 backend/server.py      Loopback server entry point
 backend/config.py     Validated settings and safe YAML loading
+backend/storage.py    SQLite submission storage compatible with the Node export tool
 config/agents.yaml    Original prompts, version, six-question budget
 ```
 
@@ -105,6 +108,7 @@ Per-question batch refusals are acknowledged without a model call until the part
 
 - `GET /api/health`: process liveness and configured model. `configured: true` means an endpoint is configured, **not** that it is reachable or authorized.
 - `POST /api/chat`: `{scenarioId, messages}` → `{text, questions, finished}`.
+- `POST /api/results`: validates and saves a submitted round to local SQLite; no public results-reading route is exposed.
 - Messages contain `role`, `text`, optional assistant `questions` / `finished`, optional user `refusedQuestion`, and optional user `action` (`proceed` / `stop`). Frontend presentation flags such as `auto` are ignored.
 - The web API maps its four study IDs to strategies; it does not inject a scenario description into the model prompt.
 - Client-supplied system messages, strategy overrides, malformed histories, oversized requests, and unrelated browser origins are rejected. Errors do not echo transcripts or provider bodies.
@@ -126,6 +130,59 @@ npm run build
 
 `npm test` runs both suites. `npm run agent -- --strategy batch` is an optional CLI alias. Tests require no endpoint or credentials and make no model requests. See [tests/README.md](tests/README.md). `requirements.lock` pins the tested Python dependencies; `requirements.txt` lists direct bounds.
 
-Transcripts, progress, and surveys remain in browser sessionStorage and can be exported. Survey answers are not sent to inference. This change does not add a research database, participant authentication, server-owned web history, rate limits, or durable ingestion. Browser-supplied history and origin checks cannot prevent custom clients from fabricating requests; add server-owned sessions and abuse controls before public research use. Model-request retention depends on the inference service.
+Progress is cached in browser sessionStorage. Submitted rounds are saved to local SQLite before the interface advances and can be exported. Survey answers are not sent to inference. Main’s process-local caps of 2,000 chat calls per UTC day and six concurrent calls are retained in Python; they reset on process restart. Participant authentication and server-owned conversation history are not implemented. Browser-submitted results remain unverified research evidence. Model-request retention depends on the inference service.
 
-The current study uses fixed scenario assignments/order and fictional sample answers; it is not counterbalanced. Live model quality, prompt adherence, concurrent participant capacity, and public HTTPS access need separate verification against the actual endpoint.
+The current study uses fixed scenario assignments/order and is not counterbalanced. Main’s simplified interface removes preset profile details and sample answers. Live model quality, prompt adherence, concurrent participant capacity, and public HTTPS access need separate verification against the actual endpoint.
+
+## Collect participant results locally
+
+Each reflection now POSTs its transcript, six ratings, optional comment, scenario and strategy to `/api/results`. The backend confirms a SQLite write before the UI advances. A random participant UUID groups four scenario records. Duplicate submissions of the same result are idempotent; different answers for an already-saved participant/scenario return 409 rather than overwriting data. Saving failures leave the form available for retry. Unsubmitted conversations are not saved to the database.
+
+Database: `data/study.sqlite` (`results` table, one row per participant/scenario; `result_json` holds the JSON). SQLite uses WAL mode, so back up the directory with the app stopped or use SQLite's backup tooling. The database and exports are gitignored and outside the static web directory. There is no public results-reading API.
+
+```sh
+npm run export
+```
+
+This creates `exports/results-<timestamp>.json`, including partial studies. Four distinct scenarios for a participant mean a completed study. Keep the exported files private.
+
+## Share using ngrok
+
+Ensure ngrok is installed and authenticated, and old study/ngrok processes are stopped. Jetstream inference works without a token when the Python backend runs on a Jetstream VM. Other endpoints may need LLM_API_KEY. Then run:
+
+```sh
+npm run share
+```
+
+To use the same URL on each restart, copy your account's assigned/reserved domain from https://dashboard.ngrok.com/domains and add this to `.env`:
+
+```dotenv
+NGROK_URL=https://YOUR-ASSIGNED-DOMAIN.ngrok-free.app
+```
+
+Use the exact domain shown in your account (it may have a different suffix). Do not invent a domain or assume an old randomly generated URL is reserved. `npm run share` passes this origin as ngrok's `--url` and still configures the backend automatically. If ngrok rejects the domain, startup fails instead of silently switching to another URL. Leaving `NGROK_URL` unset preserves the default behavior. A fixed address does not keep the app online after the local server/tunnel stops.
+
+The command checks ports, builds the frontend, starts ngrok, discovers its HTTPS URL, and starts the local Python server with the correct `PUBLIC_ORIGIN`. It prints the shareable URL once the local server is ready. Readiness checks only that the backend is running; model access is not checked and no inference request is made. To test saving even when inference is unavailable, begin a scenario, select **End & reflect** after the chat error appears, fill all six ratings, and submit. The webpage and API share port **3002** (override with `SHARE_PORT`). There is no need to run `npm run dev` or copy a URL into a command.
+
+Keep this terminal, computer and internet connection running during collection; prevent sleep. Press **Ctrl+C** once to stop both processes. Restart with `npm run share` after changing `.env` or source files. If the public URL changes, send participants the newly printed URL. Port conflicts produce a clear message; the script does not terminate unrelated processes. ngrok's local request inspection is disabled. Depending on the ngrok account/browser, a visit-site interstitial may appear.
+
+This is a public pilot link: anyone with access can submit fabricated results or consume the study's inference capacity. A process-local cap limits chat to 2,000 requests per UTC day and six concurrent requests; it resets on restart and does not replace account billing limits or participant authentication. Results are client-submitted, not server-verified research evidence. Progress is browser-tab scoped; clearing storage or using another tab can produce a new participant. The study order remains fixed.
+
+## Participant entry and JSON format
+
+Participants first see a concise study description and must click **I agree — continue** before entering the scenarios. Every page load or refresh shows the study homepage first. Clicking Agree resumes the saved scenario, conversation, or reflection without clearing participant data. The interface uses a single column with one scenario progress indicator.
+
+Both `npm run export` and the participant download group JSON by participant UUID:
+
+```json
+{
+  "participant-uuid": {
+    "results": {
+      "paris": { "condition": "batch", "messages": [], "ratings": {}, "comment": "", "submitted_at": "..." },
+      "tokyo": { "condition": "sequential", "messages": [], "ratings": {}, "comment": "", "submitted_at": "..." }
+    }
+  }
+}
+```
+
+Researcher exports include database submission timestamps; browser downloads omit those timestamps. SQLite still stores one row per submitted scenario for safe incremental saves; existing data does not need migration. Re-export to get the grouped format; older export files are unchanged.

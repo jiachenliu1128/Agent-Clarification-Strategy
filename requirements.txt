@@ -1,0 +1,14 @@
+# Purpose: declare direct Python dependencies and their supported version bounds.
+# Install requirements.lock for the exact tested set, including transitive dependencies.
+# This file is the human-maintained source of direct dependency requirements.
+
+# HTTP routes, request validation integration, and static frontend serving.
+fastapi>=0.115,<1
+# ASGI server started by backend/server.py.
+uvicorn>=0.30,<1
+# HTTP client for Jetstream inference and mocked transport tests.
+httpx>=0.27,<1
+# Safe parsing of config/agents.yaml.
+PyYAML>=6,<7
+# Optional .env loading in CLI/server entry points.
+python-dotenv>=1,<2

@@ -7,20 +7,18 @@
     "dev": "concurrently -k -n api,web \"npm:dev:server\" \"npm:dev:client\"",
     "build": "vite build",
     "preview": "vite preview --host 127.0.0.1",
-    "dev:server": "node --watch server/index.js",
+    "dev:server": ".venv/bin/python -m backend.server --reload",
     "dev:client": "vite",
-    "start": "node server/index.js",
+    "start": ".venv/bin/python -m backend.server",
     "test": "npm run test:backend && npm run test:frontend",
-    "test:backend": "node --test tests/backend/*.test.js",
+    "test:backend": ".venv/bin/python -m unittest discover -s tests/backend -v",
     "test:frontend": "vitest run",
     "test:watch": "vitest",
-    "test:coverage": "npm run test:backend && vitest run --coverage"
+    "test:coverage": "npm run test:backend && vitest run --coverage",
+    "agent": ".venv/bin/python -m backend.cli"
   },
   "dependencies": {
-    "dotenv": "^18.0.8",
-    "express": "^5.3.0",
     "lucide-react": "^0.468.0",
-    "openai": "^7.39.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

@@ -43,6 +43,7 @@ describe('Scenario briefing and conversation',()=>{
   expect(screen.getByRole('button',{name:'Continue to reflection'})).toBeEnabled();
   await userEvent.type(input,'Please revise the second day.{Enter}');
   await screen.findByText('Updated plan.');expect(fetch).toHaveBeenCalledTimes(3);
+  expect(requests(fetch)[2].messages.filter(m=>m.role==='assistant').at(-1).finished).toBe(true);
  });
  it('blocks empty messages, preserves Shift+Enter and IME composition, and fills example answers',async()=>{
   const fetch=mockReplies(question);render(<App/>);await start();
@@ -75,6 +76,7 @@ describe('Scenario briefing and conversation',()=>{
  it.each([['Skip questions','I prefer to skip this question.'],['Proceed with what I shared','Please proceed with the information available.']])('%s sends the control message',async(button,text)=>{
   const fetch=mockReplies(question,final);render(<App/>);await start();await click(button);await screen.findByText(final.text);
   expect(requests(fetch)[1].messages.at(-1).text).toBe(text);
+  expect(requests(fetch)[1].messages.at(-1).action).toBe(button==='Proceed with what I shared'?'proceed':undefined);
  });
  it('blocks duplicate submissions and navigation while a response is pending',async()=>{
   let resolve;const fetch=vi.fn(()=>new Promise(r=>{resolve=r;}));vi.stubGlobal('fetch',fetch);render(<App/>);
@@ -142,6 +144,6 @@ describe('Reflections and completion',()=>{
   expect(screen.getByRole('button',{name:'Begin conversation'})).toBeInTheDocument();expect(JSON.parse(sessionStorage.getItem(KEY)).results).toEqual([]);
  });
  it('help can be opened and dismissed without altering progress',async()=>{
-  render(<App/>);await click('How it works');expect(screen.getByRole('dialog')).toHaveTextContent('Your chat messages are sent to OpenAI');await click('Got it');expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  render(<App/>);await click('How it works');expect(screen.getByRole('dialog')).toHaveTextContent('Your chat messages are sent to the study’s model server');await click('Got it');expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
  });
 });

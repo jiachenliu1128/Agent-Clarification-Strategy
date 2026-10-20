@@ -40,7 +40,7 @@ For a built local app: `npm run build` then `npm start`; open http://127.0.0.1:3
 | 3 | Financial | retirement | Batch |
 | 4 | Financial | chicago | Sequential |
 
-Agents receive the scenario topic but not the fictional profile answers. Both strategies have a six-question total budget; sequential output is capped at one question per response. Batch asks its list once. Each question has a `refuse to answer` button; the visible message remains `I refuse to answer this question` and carries the specific declined question as context. A single batch refusal leaves other questions available. The integration prompt explicitly defines this UI behavior in addition to the original Batch prompt. Proceeding or submitting the remaining answer requests a recommendation.
+Scenarios provide only a goal. Budget, duration, preferences, and financial circumstances are elicited during the conversation, not predetermined. Both strategies have a six-question total budget; sequential output is capped at one question per response. Batch asks its list once. Each question has a `refuse to answer` button; the visible message remains `I refuse to answer this question` and carries the specific declined question as context. A single batch refusal leaves other questions available. The integration prompt explicitly defines this UI behavior in addition to the original Batch prompt. Proceeding or submitting the remaining answer requests a recommendation.
 
 The model controls completion via `finished`; no question-mark parsing is used. Network and API failures display an actionable error and a retry button. Retry reuses the pending message without duplicating it. Reloading a pending conversation also allows retry. A request that timed out after provider processing may still have incurred usage; this prototype does not guarantee exactly-once upstream execution.
 
@@ -50,7 +50,7 @@ The model controls completion via `finished`; no question-mark parsing is used. 
 
 Chat history is sent through the Node backend to OpenAI on each turn. Survey answers are sent to the local results API, not to OpenAI. Current progress is cached in browser sessionStorage; submitted rounds are also saved in local SQLite and can be exported. SQLite stores submitted rounds locally; there is no participant authentication. The transcript is client-supplied: for a controlled/public study, add authenticated sessions and server-owned history, rate limits, participant consent and durable storage as needed. `store: false` is a Responses API setting, not a blanket promise about provider data retention.
 
-The scenario order is fixed, not counterbalanced. Surveys remain prototype items. Real AI output is generated now; old mock-session storage is not loaded. The current interface still offers fictional sample answers to help demonstrate the UI; these are not personalized to dynamically generated questions.
+The scenario order is fixed, not counterbalanced. Surveys remain prototype items. Real AI output is generated now; old mock-session storage is not loaded. The interface does not offer preset profile details or sample answers.
 
 ## Validation
 
@@ -73,7 +73,7 @@ Each reflection now POSTs its transcript, six ratings, optional comment, scenari
 Database: `data/study.sqlite` (`results` table, one row per participant/scenario; `result_json` holds the JSON). SQLite uses WAL mode, so back up the directory with the app stopped or use SQLite's backup tooling. The database and exports are gitignored and outside the static web directory. There is no public results-reading API.
 
 ```sh
-npm run export:results
+npm run export
 ```
 
 This creates `exports/results-<timestamp>.json`, including partial studies. Four distinct scenarios for a participant mean a completed study. Keep the exported files private.
@@ -99,3 +99,22 @@ The command checks ports, builds the frontend, starts ngrok, discovers its HTTPS
 Keep this terminal, computer and internet connection running during collection; prevent sleep. Press **Ctrl+C** once to stop both processes. Restart with `npm run share` after changing `.env` or source files. If the public URL changes, send participants the newly printed URL. Port conflicts produce a clear message; the script does not terminate unrelated processes. ngrok's local request inspection is disabled. Depending on the ngrok account/browser, a visit-site interstitial may appear.
 
 This is a public pilot link: anyone with access can submit fabricated results or consume the study's API quota. A process-local cap limits chat to 2,000 requests per UTC day and six concurrent requests; it resets on restart and does not replace account billing limits or participant authentication. Results are client-submitted, not server-verified research evidence. Progress is browser-tab scoped; clearing storage or using another tab can produce a new participant. The study order remains fixed.
+
+## Participant entry and JSON format
+
+Participants first see a concise study description and must click **I agree — continue** before entering the scenarios. Every page load or refresh shows the study homepage first. Clicking Agree resumes the saved scenario, conversation, or reflection without clearing participant data. The interface uses a single column with one scenario progress indicator.
+
+Both `npm run export` and the participant download group JSON by participant UUID:
+
+```json
+{
+  "participant-uuid": {
+    "results": {
+      "paris": { "condition": "batch", "messages": [], "ratings": {}, "comment": "", "submitted_at": "..." },
+      "tokyo": { "condition": "sequential", "messages": [], "ratings": {}, "comment": "", "submitted_at": "..." }
+    }
+  }
+}
+```
+
+Researcher exports include database submission timestamps; browser downloads omit those timestamps. SQLite still stores one row per submitted scenario for safe incremental saves; existing data does not need migration. Re-export to get the grouped format; older export files are unchanged.

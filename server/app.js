@@ -5,8 +5,8 @@ import { fileURLToPath } from 'node:url';
 const prompts = Object.fromEntries(['Batch', 'Sequential'].map(name => [name.toLowerCase(), readFileSync(new URL(`../System_Prompts/${name}.md`, import.meta.url), 'utf8')]));
 // Deliberately exclude participant profile answers: agents must elicit them.
 const contexts = {
-  paris: { strategy: 'batch', description: 'Plan a first trip to Paris.' },
-  tokyo: { strategy: 'sequential', description: 'Plan a first trip to Tokyo.' },
+  paris: { strategy: 'batch', description: 'Plan a trip to Paris.' },
+  tokyo: { strategy: 'sequential', description: 'Plan a trip to Tokyo.' },
   retirement: { strategy: 'batch', description: 'Explore funds in a hypothetical retirement investment account.' },
   chicago: { strategy: 'sequential', description: 'Evaluate a hypothetical rental investment property in Chicago.' },
 };
@@ -68,7 +68,7 @@ export function createApp({ client, model = 'gpt-4.1-mini', store, publicOrigin,
     const remaining = Math.max(0, 6 - asked);
     const maxQuestions = context.strategy === 'batch' ? (asked ? 0 : remaining) : Math.min(1, remaining);
     const instructions = `${prompts[context.strategy]}\n\nScenario: ${context.description}
-This is a fictional research role-play. Only use participant details actually disclosed in the conversation. Never infer withheld profile answers. Financial content is educational, not professional financial advice. Do not invent current prices, rates, or verified market data.
+This is a fictional research role-play. Only use participant details actually disclosed in the conversation. No budget, duration, preferences, experience, or financial circumstances are predetermined. Ask for relevant missing details according to the clarification strategy; never present undisclosed details as user facts. Financial content is educational, not professional financial advice. Do not invent current prices, rates, or verified market data.
 Return JSON matching the schema. Put all clarification questions exclusively in questions, not in text. text contains a brief introduction, acknowledgment, or recommendation. finished is true when providing a recommendation or honoring a request to stop; otherwise false. No questions when finished is true.
 You have ${remaining} questions left, and may ask at most ${maxQuestions} in this response. Never repeat a declined question.
 UI refusal events include the exact declined question. For batch, a refusal of ONE question is not submission of all answers: acknowledge it, return questions: [], finished: false, and let the user answer the remaining questions. If every batch question has been refused, or the user asks to proceed, provide a recommendation with stated limitations and finished: true. Do not introduce new batch questions. For sequential, skip the declined information and ask the next relevant question within budget, or finish if enough information is available.

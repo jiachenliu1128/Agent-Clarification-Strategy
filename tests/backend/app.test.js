@@ -1,19 +1,44 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createApp } from '../../server/app.js';
+import { openStudyStore } from '../../server/store.js';
 
 async function serve(t, options) {
   const server = createApp(options).listen(0, '127.0.0.1');
   await new Promise((resolve, reject) => { server.once('listening', resolve); server.once('error', reject); });
   t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
   const url = `http://127.0.0.1:${server.address().port}`;
-  return async (body, headers={}) => {
+  const post = async (body, headers={}) => {
     const r = await fetch(`${url}/api/chat`, {method:'POST',headers:{'Content-Type':'application/json',...headers},body:typeof body==='string'?body:JSON.stringify(body)});
     return {status:r.status, body:await r.json()};
   };
+  post.reflection = async body => {
+    const r = await fetch(`${url}/api/reflection`, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    return {status:r.status, body:await r.json()};
+  };
+  return post;
 }
 const payload = {scenarioId:'paris',messages:[{role:'user',text:'Help plan a trip.'}]};
 const result = (reply) => ({status:'completed',output_text:JSON.stringify(reply)});
+const sessionId = '11111111-1111-4111-8111-111111111111';
+
+test('SQLite saves each chat turn and all six ratings, including an early reflection', async t => {
+ const store=openStudyStore(':memory:');t.after(()=>store.close());
+ const reply={text:'What matters most?',questions:['What is your budget?'],finished:false};
+ const post=await serve(t,{store,client:{responses:{create:async()=>result(reply)}}});
+ const body={...payload,sessionId};
+ assert.equal((await post(body)).status,200);
+ const row=store.db.prepare('SELECT strategy, messages_json FROM conversations WHERE session_id = ? AND scenario_id = ?').get(sessionId,'paris');
+ assert.equal(row.strategy,'batch');
+ assert.deepEqual(JSON.parse(row.messages_json),[...body.messages,{role:'assistant',...reply,finished:undefined}].map(({finished,...m})=>m));
+ const ratings=Object.fromEntries(Array.from({length:6},(_,i)=>[i,4]));
+ assert.equal((await post.reflection({...body,messages:JSON.parse(row.messages_json),ratings,comment:'Helpful.'})).status,200);
+ const survey=store.db.prepare('SELECT ratings_json, comment FROM reflections WHERE session_id = ? AND scenario_id = ?').get(sessionId,'paris');
+ assert.deepEqual(JSON.parse(survey.ratings_json),ratings);assert.equal(survey.comment,'Helpful.');
+ assert.equal((await post.reflection({...body,ratings:{0:4},comment:'No'})).status,400);
+ assert.equal((await post({...body,sessionId:'bad'})).status,400);
+ assert.equal(store.db.prepare('SELECT COUNT(*) AS count FROM reflections').get().count,1);
+});
 
 test('missing key is actionable; invalid input and origins never reach the provider', async t => {
  const post = await serve(t, {});

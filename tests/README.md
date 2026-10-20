@@ -17,7 +17,7 @@ npm run build            # 单独验证生产构建
 
 ## 目录
 
-- `backend/app.test.js`：Node 内置 test runner + HTTP 请求，直接测试真实 Express app。
+- `backend/app.test.js`：Node 内置 test runner + HTTP 请求，直接测试真实 Express app 和内存 SQLite。
 - `frontend/app.test.jsx`：Vitest + React Testing Library + user-event，在 jsdom 中操作真实 React 组件。
 - `frontend/setup.js`：清理 DOM、sessionStorage、mock，以及替代 jsdom 不提供的滚动方法。
 
@@ -31,6 +31,7 @@ npm run build            # 单独验证生产构建
 | 流程控制 | 跳过、直接生成建议、提前结束、等待期间禁用 | 前端 fetch |
 | 失败恢复 | API 错误、网络失败、超时、非 JSON、坏响应、重试不重复消息 | 前端 fetch |
 | 会话 | 刷新恢复、待处理消息恢复、损坏状态回退 | 浏览器 sessionStorage |
+| 数据库存储 | 每轮聊天和回复、六项评分、可选评论、无效提交拒绝 | 内存 SQLite / 假模型 |
 | 问卷 | 六道必答评分、可选评论、返回保留、下一轮清空、完整四轮 | 不 mock React 状态 |
 | 完成页 | 感谢页、JSON 内容、下载触发、重新开始确认和取消 | Blob / URL / 下载点击 |
 | 后端 prompt | Batch / Sequential 对应、场景主题、隐藏角色卡答案、历史顺序、模型参数 | 注入假的 OpenAI client |

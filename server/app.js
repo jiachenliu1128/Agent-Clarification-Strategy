@@ -11,19 +11,25 @@ const contexts = {
   chicago: { strategy: 'sequential', description: 'Evaluate a hypothetical rental investment property in Chicago.' },
 };
 const validString = (value, max) => typeof value === 'string' && value.length <= max;
-export function validate(body) {
-  if (!body || !Object.hasOwn(contexts, body.scenarioId)) throw new Error('Unknown scenario.');
-  if (!Array.isArray(body.messages) || !body.messages.length || body.messages.length > 80) throw new Error('Send between 1 and 80 messages.');
-  for (const m of body.messages) {
+const validSessionId = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+function validateMessages(messages, requireUserLast = true) {
+  if (!Array.isArray(messages) || !messages.length || messages.length > 80) throw new Error('Send between 1 and 80 messages.');
+  for (const m of messages) {
     if (!m || !['user', 'assistant'].includes(m.role) || !validString(m.text, 12000)) throw new Error('Invalid message.');
     if (m.refusedQuestion !== undefined && !validString(m.refusedQuestion, 2000)) throw new Error('Invalid refused question.');
     if (m.questions !== undefined && (!Array.isArray(m.questions) || m.questions.length > 6 || !m.questions.every(q => validString(q, 2000) && q.trim()))) throw new Error('Invalid question list.');
+    if (m.auto !== undefined && typeof m.auto !== 'boolean') throw new Error('Invalid message.');
   }
-  if (body.messages[0].role !== 'user' || body.messages.at(-1).role !== 'user') throw new Error('Conversation must start and end with a user message.');
+  if (messages[0].role !== 'user' || (requireUserLast && messages.at(-1).role !== 'user')) throw new Error('Conversation must start with a user message and end with the expected role.');
+}
+export function validate(body) {
+  if (!body || !Object.hasOwn(contexts, body.scenarioId)) throw new Error('Unknown scenario.');
+  validateMessages(body.messages);
+  if (body.sessionId !== undefined && !validSessionId(body.sessionId)) throw new Error('Invalid session ID.');
   return contexts[body.scenarioId];
 }
 
-export function createApp({ client, model = 'gpt-4.1-mini', provider = 'openai' } = {}) {
+export function createApp({ client, model = 'gpt-4.1-mini', provider = 'openai', store = null } = {}) {
   const app = express();
   app.disable('x-powered-by');
   app.use('/api', (req, res, next) => {
@@ -38,8 +44,11 @@ export function createApp({ client, model = 'gpt-4.1-mini', provider = 'openai' 
   app.post('/api/chat', async (req, res) => {
     let context;
     try { context = validate(req.body); } catch (error) { return res.status(400).json({ error: error.message }); }
+    if (store && !validSessionId(req.body.sessionId)) return res.status(400).json({ error: 'Invalid session ID.' });
     if (!client) return res.status(503).json({ error: 'Add OPENAI_API_KEY to the project .env file and restart the backend.' });
     const { messages } = req.body;
+    try { store?.saveConversation(req.body.sessionId, req.body.scenarioId, context.strategy, messages); }
+    catch { return res.status(500).json({ error: 'Could not save the conversation. Please retry.' }); }
     const asked = messages.filter(m => m.role === 'assistant').reduce((n, m) => n + (m.questions?.length || 0), 0);
     const remaining = Math.max(0, 6 - asked);
     const maxQuestions = context.strategy === 'batch' ? (asked ? 0 : remaining) : Math.min(1, remaining);
@@ -80,6 +89,8 @@ If the user requests proceeding or stopping, return no questions. Continue to su
       if (typeof reply.text === 'string') reply.text = reply.text.replace(/\\n/g, '\n').replace(/\*\*([^*]+)\*\*/g, '$1');
       if (Array.isArray(reply.questions)) reply.questions = reply.questions.map(q => typeof q === 'string' ? q.replace(/^\s*\d+[.)]\s*/, '').trim() : q);
       if (typeof reply.text !== 'string' || typeof reply.finished !== 'boolean' || !Array.isArray(reply.questions) || reply.questions.length > maxQuestions || !reply.questions.every(q => validString(q, 2000) && q.trim()) || (reply.finished && reply.questions.length) || (!reply.text.trim() && !reply.questions.length)) throw new Error('Invalid model output');
+      try { store?.saveConversation(req.body.sessionId, req.body.scenarioId, context.strategy, [...messages, { role: 'assistant', text: reply.text, questions: reply.questions }]); }
+      catch { return res.status(500).json({ error: 'Could not save the assistant reply. Please retry.' }); }
       res.json(reply);
     } catch (error) {
       // Never return or log SDK error bodies, request headers, keys, or transcripts.
@@ -87,6 +98,24 @@ If the user requests proceeding or stopping, return no questions. Continue to su
       const message = status === 429 ? `${provider === 'jetstream' ? 'Jetstream' : 'OpenAI'} rate or quota limit reached. Try again later.` : error.status === 401 ? provider === 'jetstream' ? 'Jetstream denied access. Confirm this VM can use the inference service.' : 'OpenAI rejected the API key. Check .env and restart the backend.' : status === 504 ? 'The assistant timed out. Please retry.' : 'The assistant could not respond. Check the backend connection and model configuration, then retry.';
       res.status(status).json({ error: message });
     }
+  });
+  app.post('/api/reflection', (req, res) => {
+    if (!store) return res.status(503).json({ error: 'Study database is unavailable.' });
+    let context;
+    try {
+      const body = req.body;
+      if (!body || !Object.hasOwn(contexts, body.scenarioId)) throw new Error('Unknown scenario.');
+      if (!validSessionId(body.sessionId)) throw new Error('Invalid session ID.');
+      validateMessages(body.messages, false);
+      if (!body.ratings || typeof body.ratings !== 'object' || Array.isArray(body.ratings) ||
+          Object.keys(body.ratings).length !== 6 || !Array.from({ length: 6 }, (_, i) => String(i)).every(key => Number.isInteger(body.ratings[key]) && body.ratings[key] >= 1 && body.ratings[key] <= 5)) throw new Error('Answer all six ratings from 1 to 5.');
+      if (!validString(body.comment, 2000)) throw new Error('Invalid comment.');
+      context = contexts[body.scenarioId];
+    } catch (error) { return res.status(400).json({ error: error.message }); }
+    try {
+      store.saveReflection(req.body.sessionId, req.body.scenarioId, context.strategy, req.body.messages, req.body.ratings, req.body.comment);
+      res.json({ saved: true });
+    } catch { res.status(500).json({ error: 'Could not save the reflection. Please retry.' }); }
   });
   app.use('/api', (req, res) => res.status(404).json({ error: 'API route not found.' }));
   app.use(express.static(fileURLToPath(new URL('../dist', import.meta.url)), { dotfiles: 'deny' }));

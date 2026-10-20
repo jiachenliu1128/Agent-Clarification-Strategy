@@ -1,15 +1,16 @@
 # Clarity — Human–AI Conversation Study
 
-React + Vite frontend with a Node.js / Express backend and OpenAI Responses API. Use Node.js 24 LTS (Node.js 22.13+ on the 22.x line is also supported). The test tools require this newer runtime.
+React + Vite frontend, Node.js / Express backend, and SQLite study storage. The backend supports Jetstream's OpenAI-compatible Chat Completions API or the OpenAI Responses API. Use Node.js 24 LTS (Node.js 22.13+ on the 22.x line is also supported).
 
 ## Setup
 
-Create `.env` in the project root (see `.env.example`):
+Copy `.env.example` to `.env` in the project root. On the authorized Jetstream VM, use:
 
 ```dotenv
-OPENAI_API_KEY=your_key_here
-# Optional; default is gpt-4.1-mini
-OPENAI_MODEL=gpt-4.1-mini
+JETSTREAM_MODEL=gpt-oss-120b
+JETSTREAM_BASE_URL=https://llm.jetstream-cloud.org/gpt-oss-120b/v1/
+# Optional; default is data/clarity.sqlite
+DATABASE_PATH=data/clarity.sqlite
 PORT=3001
 ```
 
@@ -27,10 +28,11 @@ For a built local app: `npm run build` then `npm start`; open http://127.0.0.1:3
 ## API and model behavior
 
 - `GET /api/health`: readiness, key-presence boolean, and configured model; never the key.
-- `POST /api/chat`: `{ scenarioId, messages }` → `{ text, questions, finished }`.
+- `POST /api/chat`: `{ sessionId, scenarioId, messages }` → `{ text, questions, finished }`; saves the submitted chat and model reply.
+- `POST /api/reflection`: `{ sessionId, scenarioId, messages, ratings, comment }` → `{ saved: true }`; saves the transcript and six 1–5 ratings atomically.
 - Messages have `role` (`user` or `assistant`), `text`, optional assistant `questions`, and optional user `refusedQuestion`.
-- Uses the official OpenAI Node SDK and Responses API, structured JSON output, `store: false`, 45-second upstream timeout, and no automatic SDK retries.
-- Models must support Responses API and strict structured outputs. A configured key is not evidence of model access or available quota.
+- With `JETSTREAM_BASE_URL` and `JETSTREAM_MODEL`, uses the OpenAI SDK's Chat Completions endpoint with structured JSON output. Without them, `OPENAI_API_KEY` selects the OpenAI Responses API (`store: false`).
+- The configured model must support the corresponding endpoint and structured outputs. A configured URL or key is not evidence of model access or available quota.
 - The server reads `System_Prompts/Batch.md` and `Sequential.md`. The client cannot choose a system prompt, strategy, or model.
 
 | Order | Context | Scenario ID | Strategy |
@@ -46,9 +48,17 @@ The model controls completion via `finished`; no question-mark parsing is used. 
 
 ## Data and scope
 
-`.env` and its variants are gitignored; `.env.example` is safe to commit. Never use a `VITE_` prefix for the key. The backend serves only `dist/`, binds to loopback, limits request size and transcript length, validates messages, rejects unrelated browser origins, and sanitizes error responses. It does not log keys or transcripts.
+`.env`, its variants, and `data/` are gitignored; `.env.example` is safe to commit. Never use a `VITE_` prefix for a key. The backend serves only `dist/`, binds to loopback, limits request size and transcript length, validates messages, rejects unrelated browser origins, and sanitizes error responses. It does not log keys or transcripts.
 
-Chat history is sent through the Node backend to OpenAI on each turn. Survey answers are not sent to the API. Current progress, transcripts, and surveys remain in browser sessionStorage and can be exported as JSON on completion. There is no database, authentication, public deployment, or research-data ingestion endpoint. The transcript is client-supplied: for a controlled/public study, add authenticated sessions and server-owned history, rate limits, participant consent and durable storage as needed. `store: false` is a Responses API setting, not a blanket promise about provider data retention.
+Each browser tab gets a random session ID. The backend saves each submitted chat turn and assistant reply in SQLite at `data/clarity.sqlite` on the machine running the backend (or `DATABASE_PATH`). When a participant submits a scenario's reflection, the backend saves its six ratings, optional comment, and latest transcript before moving to the next scenario. The tables are `conversations` and `reflections`, keyed by session ID and scenario ID. Browser `sessionStorage` still supports reload recovery, and completion offers a JSON download. Older conversations made before this database change are not retroactively stored; submitting an existing reflection sends its transcript to SQLite.
+
+The database file is on the server, not in GitHub or the participant's browser. For the CS562 VM setup it is `~/cs598/Agent-Clarification-Strategy-main/data/clarity.sqlite`. To check counts on that VM, run from the project directory:
+
+```sh
+node --input-type=module -e "import {DatabaseSync} from 'node:sqlite'; const db=new DatabaseSync('data/clarity.sqlite'); console.log(db.prepare('SELECT scenario_id, COUNT(*) AS conversations FROM conversations GROUP BY scenario_id').all()); console.log(db.prepare('SELECT scenario_id, COUNT(*) AS reflections FROM reflections GROUP BY scenario_id').all()); db.close()"
+```
+
+This is still a loopback-only research prototype without participant login or server-owned chat history: the browser supplies the transcript and a random session ID. Before public deployment or real participant collection, add consent, authenticated sessions, access control, retention/deletion rules, and rate limits. `store: false` is a Responses API setting, not a blanket promise about provider data retention.
 
 The scenario order is fixed, not counterbalanced. Surveys remain prototype items. Real AI output is generated now; old mock-session storage is not loaded. The current interface still offers fictional sample answers to help demonstrate the UI; these are not personalized to dynamically generated questions.
 
@@ -62,6 +72,6 @@ All tests live in `tests/`. See [tests/README.md](tests/README.md) for the cover
 - `npm run test:coverage`: backend suite plus frontend HTML coverage in `coverage/frontend/`.
 - `npm run build`: validate the production bundle.
 
-Tests require no API key and make no OpenAI requests. Backend tests bind temporary local ports; frontend tests use jsdom with mocked fetch. Live model behavior and browser layout remain separate checks.
+Tests require no API key and make no model requests. Backend tests bind temporary local ports and use in-memory SQLite; frontend tests use jsdom with mocked fetch. Live model behavior and browser layout remain separate checks.
 
 API references: [Responses structured outputs](https://developers.openai.com/api/docs/guides/structured-outputs), [GPT-4.1 mini](https://developers.openai.com/api/docs/models/gpt-4.1-mini).

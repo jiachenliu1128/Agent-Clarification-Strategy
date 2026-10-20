@@ -11,7 +11,7 @@ const question={text:'Let’s understand your needs.',questions:['What is your b
 const final={text:'Here is your personalized plan.',questions:[],finished:true};
 function response(body,ok=true){return {ok,json:async()=>body};}
 function mockReplies(...replies){
- const fetch=vi.fn(url=>Promise.resolve(response(url==='/api/reflection'?{saved:true}:replies.shift())));
+ const fetch=vi.fn(url=>Promise.resolve(response(url==='/api/reflection'||url==='/api/end'?{saved:true}:replies.shift())));
  vi.stubGlobal('fetch',fetch);
  return fetch;
 }
@@ -22,6 +22,7 @@ const click=async name=>userEvent.click(screen.getByRole('button',{name,exact:tr
 async function start(){await click('Begin conversation');await screen.findByText('Let’s understand your needs.');}
 function requests(fetch){return fetch.mock.calls.filter(([url])=>url==='/api/chat').map(([,options])=>JSON.parse(options.body));}
 function reflectionRequests(fetch){return fetch.mock.calls.filter(([url])=>url==='/api/reflection').map(([,options])=>JSON.parse(options.body));}
+function endRequests(fetch){return fetch.mock.calls.filter(([url])=>url==='/api/end').map(([,options])=>JSON.parse(options.body));}
 async function rate(value='4'){
  for(const group of screen.getAllByRole('group'))await userEvent.click(within(group).getByRole('radio',{name:value,exact:true}));
 }
@@ -31,7 +32,7 @@ describe('Scenario briefing and conversation',()=>{
   seed({index});const fetch=mockReplies(question);render(<App/>);
   expect(screen.getByText(opening,{exact:false})).toBeInTheDocument();
   await start();
-  expect(requests(fetch)).toEqual([{sessionId:SESSION,scenarioId:id,messages:[{role:'user',text:opening,auto:true}]}]);
+  expect(requests(fetch)).toEqual([{sessionId:SESSION,scenarioId:id,messages:[{role:'user',text:opening,auto:true,action:'opening'}]}]);
   expect(screen.getByRole('heading',{name:`Agent 0${index+1}`})).toBeInTheDocument();
   expect(screen.getAllByRole('button',{name:'refuse to answer'})).toHaveLength(2);
  });
@@ -41,9 +42,11 @@ describe('Scenario briefing and conversation',()=>{
   await userEvent.type(input,'A relaxed trip.');await click('Send message');
   await screen.findByText(final.text);
   expect(requests(fetch)[1].messages.at(-1).text).toBe('A relaxed trip.');
+  expect(requests(fetch)[1].messages.at(-1).action).toBe('answer');
   expect(screen.getByRole('button',{name:'Continue to reflection'})).toBeEnabled();
   await userEvent.type(input,'Please revise the second day.{Enter}');
   await screen.findByText('Updated plan.');expect(fetch).toHaveBeenCalledTimes(3);
+  expect(requests(fetch)[2].messages.at(-1).action).toBe('followup');
  });
  it('blocks empty messages, preserves Shift+Enter and IME composition, and fills example answers',async()=>{
   const fetch=mockReplies(question);render(<App/>);await start();
@@ -58,7 +61,7 @@ describe('Scenario briefing and conversation',()=>{
  it('refuses one batch question with exact context, keeping other questions enabled',async()=>{
   const fetch=mockReplies(question,{text:'That’s fine.',questions:[],finished:false},final);render(<App/>);await start();
   await userEvent.click(screen.getAllByRole('button',{name:'refuse to answer'})[0]);await screen.findByText('That’s fine.');
-  expect(requests(fetch)[1].messages.at(-1)).toEqual({role:'user',text:'I refuse to answer this question',refusedQuestion:'What is your budget?'});
+  expect(requests(fetch)[1].messages.at(-1)).toEqual({role:'user',text:'I refuse to answer this question',action:'refuse',refusedQuestion:'What is your budget?'});
   const buttons=screen.getAllByRole('button',{name:'refuse to answer'});
   expect(buttons[0]).toBeDisabled();expect(buttons[1]).toBeEnabled();
   await userEvent.click(buttons[0]);expect(fetch).toHaveBeenCalledTimes(2);
@@ -76,6 +79,7 @@ describe('Scenario briefing and conversation',()=>{
  it.each([['Skip questions','I prefer to skip this question.'],['Proceed with what I shared','Please proceed with the information available.']])('%s sends the control message',async(button,text)=>{
   const fetch=mockReplies(question,final);render(<App/>);await start();await click(button);await screen.findByText(final.text);
   expect(requests(fetch)[1].messages.at(-1).text).toBe(text);
+  expect(requests(fetch)[1].messages.at(-1).action).toBe(button.startsWith('Skip')?'skip':'proceed');
  });
  it('blocks duplicate submissions and navigation while a response is pending',async()=>{
   let resolve;const fetch=vi.fn(()=>new Promise(r=>{resolve=r;}));vi.stubGlobal('fetch',fetch);render(<App/>);
@@ -97,7 +101,8 @@ describe('Errors and session recovery',()=>{
   const fetch=vi.fn().mockImplementationOnce(failure).mockResolvedValueOnce(response(question));vi.stubGlobal('fetch',fetch);render(<App/>);
   await click('Begin conversation');expect(await screen.findByRole('alert')).toHaveTextContent(text);
   await click('Retry response');await screen.findByText(question.text);
-  expect(requests(fetch)[0]).toEqual(requests(fetch)[1]);expect(screen.getAllByText(scenarios[0].opening,{exact:true})).toHaveLength(1);
+  expect(requests(fetch)[1].retry).toBe(true);
+  expect(requests(fetch)[0].messages).toEqual(requests(fetch)[1].messages);expect(screen.getAllByText(scenarios[0].opening,{exact:true})).toHaveLength(1);
  });
  it('restores pending messages after reload and retries without creating another opening',async()=>{
   seed({stage:'chat',messages:[{role:'user',text:scenarios[0].opening,auto:true}]});const fetch=mockReplies(question);render(<App/>);
@@ -124,6 +129,7 @@ describe('Reflections and completion',()=>{
   expect(screen.getByRole('button',{name:'Begin conversation'})).toBeInTheDocument();
   const saved=JSON.parse(sessionStorage.getItem(KEY));expect(saved.index).toBe(1);expect(saved.ratings).toEqual({});expect(saved.results[0].comment).toBe('Helpful experience.');
   expect(reflectionRequests(fetch)).toHaveLength(1);expect(reflectionRequests(fetch)[0].comment).toBe('Helpful experience.');
+  expect(endRequests(fetch)).toHaveLength(2);expect(endRequests(fetch)[0].endReason).toBe('early_end');
  });
  it('completes all four scenarios, exports results and resets only after confirmation',async()=>{
   const fetch=mockReplies(final,final,final,final);
@@ -140,18 +146,19 @@ describe('Reflections and completion',()=>{
   await click('Download demo responses');expect(anchor).toHaveBeenCalledOnce();expect(revoke).toHaveBeenCalledWith('blob:test');
   expect(exported.map(r=>r.condition)).toEqual(['batch','sequential','batch','sequential']);expect(exported[3].ratings['5']).toBe(4);
   expect(reflectionRequests(fetch)).toHaveLength(4);
+  expect(endRequests(fetch).map(r=>r.endReason)).toEqual(['completed','completed','completed','completed']);
   await click('Start again');await click('Close dialog');expect(screen.getByText('Thank you for sharing your perspective.')).toBeInTheDocument();
   await click('Start again');await userEvent.click(within(screen.getByRole('dialog')).getByRole('button',{name:'Start again'}));
   expect(screen.getByRole('button',{name:'Begin conversation'})).toBeInTheDocument();expect(JSON.parse(sessionStorage.getItem(KEY)).results).toEqual([]);
  });
  it('keeps ratings and conversation on screen when database save fails, then retries',async()=>{
-  const fetch=vi.fn((url)=>Promise.resolve(response(url==='/api/reflection'?{error:'Database unavailable.'}:final,url!=='/api/reflection')));
+  const fetch=vi.fn((url)=>Promise.resolve(response(url==='/api/reflection'?{error:'Database unavailable.'}:url==='/api/end'?{saved:true}:final,url!=='/api/reflection')));
   vi.stubGlobal('fetch',fetch);render(<App/>);await click('Begin conversation');await screen.findByText(final.text);
   await click('Continue to reflection');await rate();await click('Next scenario');
   expect(await screen.findByRole('alert')).toHaveTextContent('Database unavailable.');
   expect(screen.getByRole('heading',{name:'How did that feel?'})).toBeInTheDocument();
   expect(screen.getAllByRole('radio',{checked:true})).toHaveLength(6);
-  fetch.mockImplementation(url=>Promise.resolve(response(url==='/api/reflection'?{saved:true}:final)));
+  fetch.mockImplementation(url=>Promise.resolve(response(url==='/api/reflection'||url==='/api/end'?{saved:true}:final)));
   await click('Next scenario');await screen.findByRole('button',{name:'Begin conversation'});
   expect(reflectionRequests(fetch)).toHaveLength(2);
  });

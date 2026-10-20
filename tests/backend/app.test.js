@@ -1,5 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { unlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { createApp } from '../../server/app.js';
 import { openStudyStore } from '../../server/store.js';
 
@@ -16,11 +21,31 @@ async function serve(t, options) {
     const r = await fetch(`${url}/api/reflection`, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     return {status:r.status, body:await r.json()};
   };
+  post.end = async body => {
+    const r = await fetch(`${url}/api/end`, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    return {status:r.status, body:await r.json()};
+  };
   return post;
 }
 const payload = {scenarioId:'paris',messages:[{role:'user',text:'Help plan a trip.'}]};
 const result = (reply) => ({status:'completed',output_text:JSON.stringify(reply)});
 const sessionId = '11111111-1111-4111-8111-111111111111';
+
+test('existing SQLite records survive the added branch columns', t => {
+ const path=join(tmpdir(),`clarity-migration-${randomUUID()}.sqlite`);
+ const old=new DatabaseSync(path);
+ old.exec(`CREATE TABLE conversations (session_id TEXT NOT NULL, scenario_id TEXT NOT NULL, strategy TEXT NOT NULL, messages_json TEXT NOT NULL, started_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (session_id, scenario_id));
+ CREATE TABLE reflections (session_id TEXT NOT NULL, scenario_id TEXT NOT NULL, ratings_json TEXT NOT NULL, comment TEXT NOT NULL, submitted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY (session_id, scenario_id), FOREIGN KEY (session_id, scenario_id) REFERENCES conversations(session_id, scenario_id));`);
+ old.prepare('INSERT INTO conversations (session_id,scenario_id,strategy,messages_json) VALUES (?,?,?,?)').run(sessionId,'paris','batch','[{"role":"user","text":"old chat"}]');
+ old.prepare('INSERT INTO reflections (session_id,scenario_id,ratings_json,comment) VALUES (?,?,?,?)').run(sessionId,'paris','{"0":4}','old survey');
+ old.close();
+ const store=openStudyStore(path);
+ t.after(()=>{store.close();unlinkSync(path);});
+ const row=store.db.prepare('SELECT messages_json,end_reason,retry_count,error_count FROM conversations WHERE session_id=? AND scenario_id=?').get(sessionId,'paris');
+ assert.equal(JSON.parse(row.messages_json)[0].text,'old chat');
+ assert.deepEqual([row.end_reason,row.retry_count,row.error_count],[null,0,0]);
+ assert.equal(store.db.prepare('SELECT comment FROM reflections WHERE session_id=? AND scenario_id=?').get(sessionId,'paris').comment,'old survey');
+});
 
 test('SQLite saves each chat turn and all six ratings, including an early reflection', async t => {
  const store=openStudyStore(':memory:');t.after(()=>store.close());
@@ -30,7 +55,7 @@ test('SQLite saves each chat turn and all six ratings, including an early reflec
  assert.equal((await post(body)).status,200);
  const row=store.db.prepare('SELECT strategy, messages_json FROM conversations WHERE session_id = ? AND scenario_id = ?').get(sessionId,'paris');
  assert.equal(row.strategy,'batch');
- assert.deepEqual(JSON.parse(row.messages_json),[...body.messages,{role:'assistant',...reply,finished:undefined}].map(({finished,...m})=>m));
+ assert.deepEqual(JSON.parse(row.messages_json),[...body.messages,{role:'assistant',...reply}]);
  const ratings=Object.fromEntries(Array.from({length:6},(_,i)=>[i,4]));
  assert.equal((await post.reflection({...body,messages:JSON.parse(row.messages_json),ratings,comment:'Helpful.'})).status,200);
  const survey=store.db.prepare('SELECT ratings_json, comment FROM reflections WHERE session_id = ? AND scenario_id = ?').get(sessionId,'paris');
@@ -38,6 +63,45 @@ test('SQLite saves each chat turn and all six ratings, including an early reflec
  assert.equal((await post.reflection({...body,ratings:{0:4},comment:'No'})).status,400);
  assert.equal((await post({...body,sessionId:'bad'})).status,400);
  assert.equal(store.db.prepare('SELECT COUNT(*) AS count FROM reflections').get().count,1);
+});
+
+test('all four scenarios and nonstandard actions are stored with their study branches', async t => {
+ const store=openStudyStore(':memory:');t.after(()=>store.close());
+ const post=await serve(t,{store,client:{responses:{create:async()=>result({text:'Plan or acknowledgment.',questions:[],finished:true})}}});
+ const actions={
+  paris:['opening','refuse'],tokyo:['opening','skip'],retirement:['opening','proceed'],chicago:['opening','answer','followup'],
+ };
+ for(const [scenarioId,kinds] of Object.entries(actions)){
+  const messages=kinds.map((action,i)=>({role:'user',text:action,action,...(action==='refuse'?{refusedQuestion:'What is your budget?'}:{}),...(i?{}:{auto:true})}));
+  const body={sessionId,scenarioId,messages};
+  const reply=await post(body);
+  assert.equal(reply.status,200);
+  const completedMessages=[...messages,{role:'assistant',text:reply.body.text,questions:reply.body.questions}];
+  const endReason=scenarioId==='paris'?'early_end':'completed';
+  assert.deepEqual(await post.end({...body,messages:completedMessages,endReason}),{status:200,body:{saved:true}});
+  const row=store.db.prepare('SELECT strategy, messages_json, end_reason FROM conversations WHERE session_id=? AND scenario_id=?').get(sessionId,scenarioId);
+  assert.equal(row.strategy,['paris','retirement'].includes(scenarioId)?'batch':'sequential');
+  assert.deepEqual(JSON.parse(row.messages_json).filter(m=>m.role==='user').map(m=>m.action),kinds);
+  assert.equal(JSON.parse(row.messages_json).length,kinds.length+1);
+  assert.equal(row.end_reason,endReason);
+ }
+ assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM conversations').get().n,4);
+ assert.equal((await post.end({sessionId,scenarioId:'paris',messages:[{role:'user',text:'x'}],endReason:'invalid'})).status,400);
+});
+
+test('provider errors and retries are counted without duplicating the transcript',async t=>{
+ const store=openStudyStore(':memory:');t.after(()=>store.close());
+ let calls=0;
+ const post=await serve(t,{store,client:{responses:{create:async()=>{
+  if(++calls===1)throw Object.assign(new Error('private provider detail'),{status:429});
+  return result({text:'Ready.',questions:[],finished:true});
+ }}}});
+ const body={...payload,sessionId,messages:[{role:'user',text:'Help plan a trip.',action:'opening'}]};
+ assert.equal((await post(body)).status,429);
+ assert.equal((await post({...body,retry:true})).status,200);
+ const row=store.db.prepare('SELECT messages_json,retry_count,error_count,last_error_status FROM conversations WHERE session_id=? AND scenario_id=?').get(sessionId,'paris');
+ assert.equal(JSON.parse(row.messages_json).length,2);
+ assert.deepEqual([row.retry_count,row.error_count,row.last_error_status],[1,1,429]);
 });
 
 test('missing key is actionable; invalid input and origins never reach the provider', async t => {

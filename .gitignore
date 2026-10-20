@@ -222,8 +222,8 @@ __marimo__/
 # React / Vite
 node_modules/
 dist/
-.env.*
-!.env.example
+.env
+!.env
 
 # Automated test reports
 coverage/

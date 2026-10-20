@@ -1,35 +1,59 @@
 # Clarity — Human–AI Conversation Study
 
-A React + Vite static prototype for the Group 05 HCAI 2 × 2 study. All assistant responses are local mock data; no API key, account, or backend is required.
+React + Vite frontend with a Node.js / Express backend and OpenAI Responses API. Node.js 20.19+ required.
 
-## Run
+## Setup
+
+Create `.env` in the project root (see `.env.example`):
+
+```dotenv
+OPENAI_API_KEY=your_key_here
+# Optional; default is gpt-4.1-mini
+OPENAI_MODEL=gpt-4.1-mini
+PORT=3001
+```
 
 ```sh
 npm install
 npm run dev
 ```
 
-Open the local URL printed by Vite. `npm run build` produces `dist/`; `npm run preview` serves that build.
+Open http://127.0.0.1:5173. This starts both the frontend and backend. Restart after editing `.env`. Stop any old Vite instance first if port 5173 is occupied.
 
-## Participant flow
+Separate terminals are also supported: `npm run dev:server` and `npm run dev:client`.
 
-Each of four scenarios has a briefing, an automatically sent opening question, a mock agent conversation, and a required six-item reflection. A thank-you screen follows the final reflection. Survey comments are optional. Participants can skip questions, proceed early, or end a conversation and reflect.
+For a built local app: `npm run build` then `npm start`; open http://127.0.0.1:3001. `npm run preview` previews static assets only and does not proxy API requests; use `npm start` for the full application.
 
-| Order | Context | Scenario | Mock strategy |
+## API and model behavior
+
+- `GET /api/health`: readiness, key-presence boolean, and configured model; never the key.
+- `POST /api/chat`: `{ scenarioId, messages }` → `{ text, questions, finished }`.
+- Messages have `role` (`user` or `assistant`), `text`, optional assistant `questions`, and optional user `refusedQuestion`.
+- Uses the official OpenAI Node SDK and Responses API, structured JSON output, `store: false`, 45-second upstream timeout, and no automatic SDK retries.
+- Models must support Responses API and strict structured outputs. A configured key is not evidence of model access or available quota.
+- The server reads `System_Prompts/Batch.md` and `Sequential.md`. The client cannot choose a system prompt, strategy, or model.
+
+| Order | Context | Scenario ID | Strategy |
 | --- | --- | --- | --- |
-| 1 | Travel | Paris | Batch |
-| 2 | Travel | Tokyo | Sequential |
-| 3 | Financial | Retirement funds | Batch |
-| 4 | Financial | Chicago rental property | Sequential |
+| 1 | Travel | paris | Batch |
+| 2 | Travel | tokyo | Sequential |
+| 3 | Financial | retirement | Batch |
+| 4 | Financial | chicago | Sequential |
 
-`src/data.js` contains fictional profiles, opening prompts, questions, sample answers, and example recommendations. `src/main.jsx` implements the flow; `src/styles.css` contains responsive styling and original SVG scenes are in the Scene component.
+Agents receive the scenario topic but not the fictional profile answers. Both strategies have a six-question total budget; sequential output is capped at one question per response. Batch asks its list once. Each question has a `refuse to answer` button; the visible message remains `I refuse to answer this question` and carries the specific declined question as context. A single batch refusal leaves other questions available. The integration prompt explicitly defines this UI behavior in addition to the original Batch prompt. Proceeding or submitting the remaining answer requests a recommendation.
 
-Batch asks four questions together and gives an example after one reply. Sequential asks up to four questions, one per reply, with a small keyword-based Tokyo branch to demonstrate adaptation. Recommendations are explicitly fixed examples; this is not a language model and does not interpret arbitrary messages. Participants may send corrections in chat, which are retained in the transcript, but these do not personalize the fixed plan. Agent labels conceal strategy names in the participant interface.
+The model controls completion via `finished`; no question-mark parsing is used. Network and API failures display an actionable error and a retry button. Retry reuses the pending message without duplicating it. Reloading a pending conversation also allows retry. A request that timed out after provider processing may still have incurred usage; this prototype does not guarantee exactly-once upstream execution.
 
-Progress and responses are stored in sessionStorage in the current browser tab, including across reloads. No study results are transmitted. On completion, download the demo transcript and survey responses as JSON or start a fresh session. Google Fonts is the only optional external UI asset; system sans-serif fonts are used if unavailable.
+## Data and scope
 
-## Prototype limits
+`.env` and its variants are gitignored; `.env.example` is safe to commit. Never use a `VITE_` prefix for the key. The backend serves only `dist/`, binds to loopback, limits request size and transcript length, validates messages, rejects unrelated browser origins, and sanitizes error responses. It does not log keys or transcripts.
 
-The order and scenario-to-strategy mapping are fixed for demonstration, not counterbalanced. Survey items are placeholders, not a validated instrument. This prototype has no participant recruitment, consent workflow, backend collection, timing analysis, or real financial recommendations. Before a real study, add those pieces and review the scenario/strategy assignment for confounding.
+Chat history is sent through the Node backend to OpenAI on each turn. Survey answers are not sent to the API. Current progress, transcripts, and surveys remain in browser sessionStorage and can be exported as JSON on completion. There is no database, authentication, public deployment, or research-data ingestion endpoint. The transcript is client-supplied: for a controlled/public study, add authenticated sessions and server-owned history, rate limits, participant consent and durable storage as needed. `store: false` is a Responses API setting, not a blanket promise about provider data retention.
 
-The supplied proposal is research context. Its suggested Python/Streamlit stack is superseded by the explicit request for a React static prototype. Existing `System_Prompts/` files remain unchanged and can inform a future real model integration.
+The scenario order is fixed, not counterbalanced. Surveys remain prototype items. Real AI output is generated now; old mock-session storage is not loaded. The current interface still offers fictional sample answers to help demonstrate the UI; these are not personalized to dynamically generated questions.
+
+## Validation
+
+`npm test` exercises API validation, missing key, all four prompt mappings, refusal context, question budgets, and sanitized provider failures with an injected fake provider. No OpenAI API call or credential is needed for these tests. `npm run build` validates the frontend bundle. A real key is needed for live integration verification.
+
+API references: [Responses structured outputs](https://developers.openai.com/api/docs/guides/structured-outputs), [GPT-4.1 mini](https://developers.openai.com/api/docs/models/gpt-4.1-mini).

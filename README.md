@@ -1,6 +1,6 @@
 # Clarity — Human–AI Conversation Study
 
-React + Vite frontend with a Node.js / Express backend and OpenAI Responses API. Node.js 20.19+ required.
+React + Vite frontend with a Node.js / Express backend and OpenAI Responses API. Use Node.js 24 LTS (Node.js 22.13+ on the 22.x line is also supported). The test tools require this newer runtime.
 
 ## Setup
 
@@ -54,6 +54,14 @@ The scenario order is fixed, not counterbalanced. Surveys remain prototype items
 
 ## Validation
 
-`npm test` exercises API validation, missing key, all four prompt mappings, refusal context, question budgets, and sanitized provider failures with an injected fake provider. No OpenAI API call or credential is needed for these tests. `npm run build` validates the frontend bundle. A real key is needed for live integration verification.
+All tests live in `tests/`. See [tests/README.md](tests/README.md) for the coverage matrix, mock boundaries, and limitations.
+
+- `npm test`: backend HTTP integration tests and frontend React interaction tests.
+- `npm run test:backend` / `npm run test:frontend`: run one suite.
+- `npm run test:watch`: watch frontend tests.
+- `npm run test:coverage`: backend suite plus frontend HTML coverage in `coverage/frontend/`.
+- `npm run build`: validate the production bundle.
+
+Tests require no API key and make no OpenAI requests. Backend tests bind temporary local ports; frontend tests use jsdom with mocked fetch. Live model behavior and browser layout remain separate checks.
 
 API references: [Responses structured outputs](https://developers.openai.com/api/docs/guides/structured-outputs), [GPT-4.1 mini](https://developers.openai.com/api/docs/models/gpt-4.1-mini).

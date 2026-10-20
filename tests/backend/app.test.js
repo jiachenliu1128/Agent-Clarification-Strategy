@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createApp } from './app.js';
+import { createApp } from '../../server/app.js';
 
 async function serve(t, options) {
   const server = createApp(options).listen(0, '127.0.0.1');
@@ -58,4 +58,53 @@ test('six-question budget is enforced and malformed/provider failures are safe',
  const response=await errorPost(payload);
  assert.equal(response.status,502);
  assert.ok(!JSON.stringify(response).includes('secret-key'));
+});
+
+test('rejects malformed message fields before calling OpenAI', async t => {
+ let calls=0;
+ const post=await serve(t,{client:{responses:{create:async()=>{calls++;return result({text:'OK',questions:[],finished:true});}}}});
+ const invalid=[
+  null, {}, {...payload,messages:[]}, {...payload,messages:Array(81).fill({role:'user',text:'x'})},
+  {...payload,messages:[null]}, {...payload,messages:[{role:'user',text:12}]},
+  {...payload,messages:[{role:'user',text:'x'.repeat(12001)}]},
+  {...payload,messages:[{role:'user',text:'x',refusedQuestion:42}]},
+  {...payload,messages:[{role:'user',text:'x',questions:'not-array'}]},
+  {...payload,messages:[{role:'user',text:'x',questions:[' ']}]},
+  {...payload,messages:[{role:'assistant',text:'Hello'}]},
+ ];
+ for(const body of invalid)assert.equal((await post(body)).status,400);
+ assert.equal(calls,0);
+});
+
+test('rejects incomplete, refused, malformed and contradictory model responses', async t => {
+ const replies=[{status:'incomplete',output_text:'{}'},{status:'completed',output:[]},{status:'completed',output_text:'bad-json'},result({text:'X',questions:[],finished:'true'}),result({text:'',questions:[],finished:true}),result({text:'X',questions:['Q?'],finished:true}),result({text:'X',questions:[' '],finished:false}),result({text:'X',questions:Array(7).fill('Q?'),finished:false})];
+ const post=await serve(t,{client:{responses:{create:async()=>replies.shift()}}});
+ for(let i=0;i<8;i++)assert.equal((await post(payload)).status,502);
+});
+
+for(const [label,error,status,fragment] of [
+ ['quota',{status:429},429,'quota'],['authentication',{status:401},502,'API key'],
+ ['timeout',{name:'APIConnectionTimeoutError'},504,'timed out'],['connection',{name:'APIConnectionError'},502,'could not respond'],
+])test(`sanitizes ${label} failures`,async t=>{
+ const post=await serve(t,{client:{responses:{create:async()=>{throw Object.assign(new Error('private-transcript-secret'),error);}}}});
+ const r=await post(payload);assert.equal(r.status,status);assert.ok(r.body.error.includes(fragment));assert.ok(!JSON.stringify(r).includes('private-transcript-secret'));
+});
+
+test('successful final response, chosen model, and conversation order are preserved',async t=>{
+ let call;
+ const reply={text:'A useful plan.',questions:[],finished:true};
+ const post=await serve(t,{model:'test-model',client:{responses:{create:async body=>{call=body;return result(reply);}}}});
+ const body={...payload,messages:[...payload.messages,{role:'assistant',text:'Clarifying.',questions:['Budget?']},{role:'user',text:'Please proceed.'}]};
+ const r=await post(body);assert.equal(r.status,200);assert.deepEqual(r.body,reply);assert.equal(call.model,'test-model');assert.deepEqual(call.input.map(m=>m.role),['user','assistant','user']);assert.equal(call.input[1].content,'Clarifying.\nBudget?');
+});
+
+test('health and unknown routes do not expose secrets; dotfiles are not served',async t=>{
+ const server=createApp().listen(0,'127.0.0.1');
+ await new Promise((resolve,reject)=>{server.once('listening',resolve);server.once('error',reject);});
+ t.after(()=>new Promise(resolve=>{server.close(resolve);server.closeAllConnections();}));
+ const url=`http://127.0.0.1:${server.address().port}`;
+ const health=await fetch(`${url}/api/health`);assert.equal(health.headers.get('cache-control'),'no-store');assert.deepEqual(await health.json(),{ok:true,configured:false,model:'gpt-4.1-mini'});
+ assert.equal((await fetch(`${url}/api/unknown`)).status,404);
+ assert.equal((await fetch(`${url}/.env`)).status,404);
+ assert.equal((await fetch(`${url}/server/index.js`)).status,404);
 });

@@ -3,6 +3,7 @@ import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import dotenv from 'dotenv';
+import { ngrokArguments } from './share-config.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 dotenv.config({ path: new URL('../.env', import.meta.url), quiet: true });
@@ -49,6 +50,7 @@ async function available(number) {
 
 try {
   if (!Number.isInteger(port) || port < 1024 || port > 65535 || port === 4040) throw new Error('SHARE_PORT must be a valid port other than 4040 (default: 3002).');
+  const tunnelArgs = ngrokArguments(port, process.env.NGROK_URL || '');
   await finished(run('ngrok', ['version']));
   await available(port);
   await available(4040);
@@ -58,7 +60,7 @@ try {
   if (stopping) process.exit(0);
 
   console.log('\nConnecting ngrok…');
-  const tunnel = run('ngrok', ['http', `http://127.0.0.1:${port}`, '--inspect=false', '--log=stdout', '--log-format=json'], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const tunnel = run('ngrok', tunnelArgs, { stdio: ['ignore', 'pipe', 'pipe'] });
   const origin = await new Promise((resolve, reject) => {
     const timeout = setTimeout(() => reject(new Error('ngrok did not provide an HTTPS URL within 30 seconds. Check ngrok authentication and connectivity.')), 30000);
     let buffer = '';

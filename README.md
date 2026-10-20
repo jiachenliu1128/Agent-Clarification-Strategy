@@ -86,6 +86,14 @@ Ensure ngrok is installed and authenticated, and old study/ngrok processes are s
 npm run share
 ```
 
+To use the same URL on each restart, copy your account's assigned/reserved domain from https://dashboard.ngrok.com/domains and add this to `.env`:
+
+```dotenv
+NGROK_URL=https://YOUR-ASSIGNED-DOMAIN.ngrok-free.app
+```
+
+Use the exact domain shown in your account (it may have a different suffix). Do not invent a domain or assume an old randomly generated URL is reserved. `npm run share` passes this origin as ngrok's `--url` and still configures the backend automatically. If ngrok rejects the domain, startup fails instead of silently switching to another URL. Leaving `NGROK_URL` unset preserves the default behavior. A fixed address does not keep the app online after the local server/tunnel stops.
+
 The command checks ports, builds the frontend, starts ngrok, discovers its HTTPS URL, and starts the local Node server with the correct `PUBLIC_ORIGIN`. It prints the shareable URL once the local server is ready. Readiness checks only that the backend is running; no API key is checked and no OpenAI request is made. To test saving without a key, begin a scenario, select **End & reflect** after the chat error appears, fill all six ratings, and submit. The webpage and API share port **3002** (override with `SHARE_PORT`). There is no need to run `npm run dev` or copy a URL into a command.
 
 Keep this terminal, computer and internet connection running during collection; prevent sleep. Press **Ctrl+C** once to stop both processes. Restart with `npm run share` after changing `.env` or source files. If the public URL changes, send participants the newly printed URL. Port conflicts produce a clear message; the script does not terminate unrelated processes. ngrok's local request inspection is disabled. Depending on the ngrok account/browser, a visit-site interstitial may appear.

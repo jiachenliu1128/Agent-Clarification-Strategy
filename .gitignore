@@ -223,7 +223,8 @@ __marimo__/
 node_modules/
 dist/
 .env
-!.env
 
 # Automated test reports
 coverage/
+.env.*
+!.env.example

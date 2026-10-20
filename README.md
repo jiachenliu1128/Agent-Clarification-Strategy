@@ -2,23 +2,30 @@
 
 React + Vite frontend with a Node.js / Express backend and OpenAI Responses API. Use Node.js 24 LTS (Node.js 22.13+ on the 22.x line is also supported). The test tools require this newer runtime.
 
-## Setup
+## Setup on another computer
 
-Create `.env` in the project root (see `.env.example`):
-
-```dotenv
-OPENAI_API_KEY=your_key_here
-# Optional; default is gpt-4.1-mini
-OPENAI_MODEL=gpt-4.1-mini
-PORT=3001
-```
+1. Install **Node.js 24 LTS** (includes npm), download or clone this project, and open a terminal in the project directory.
+2. Install dependencies and build:
 
 ```sh
-npm install
+npm run setup
+```
+
+The setup script works without an existing `node_modules` directory. It checks the Node version, installs locked dependencies with `npm ci`, creates `.env` from `.env.example` without overwriting existing settings, and builds the webpage. Installation requires internet access. If it fails, resolve the reported error and rerun the command. Stop development servers before reinstalling dependencies.
+
+3. Start local development:
+
+```sh
 npm run dev
 ```
 
-Open http://127.0.0.1:5173. This starts both the frontend and backend. Restart after editing `.env`. Stop any old Vite instance first if port 5173 is occupied.
+Open http://127.0.0.1:5173. Alternatively, run `npm start` and open http://127.0.0.1:3001 to use the built webpage.
+
+AI chat requires `OPENAI_API_KEY` in the local `.env` file. Without a key, you can still test the webpage and survey saving. SQLite is created automatically when the backend first starts; no separate database installation is needed. Each computer has its own database, which is not automatically synchronized with other computers.
+
+For public sharing, install ngrok on that computer and configure your account's authtoken, then run `npm run share`. For a fixed URL, set `NGROK_URL` in `.env` to your own account's assigned domain. Do not copy another person's key or domain configuration. Local `.env` files, databases, and exports are not distributed through Git.
+
+Restart after editing `.env`. Stop old processes first if the ports are occupied.
 
 Separate terminals are also supported: `npm run dev:server` and `npm run dev:client`.
 

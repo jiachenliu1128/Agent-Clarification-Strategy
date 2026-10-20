@@ -16,7 +16,8 @@
     "test:watch": "vitest",
     "test:coverage": "npm run test:backend && vitest run --coverage",
     "export": "node scripts/export-results.js",
-    "share": "node scripts/share.js"
+    "share": "node scripts/share.js",
+    "setup": "node scripts/setup.js"
   },
   "dependencies": {
     "dotenv": "^18.0.8",

@@ -65,7 +65,10 @@ def run_cli(session, *, read=input, write=print):
             continue
         write("Assistant> " + reply.text)
         for i, question in enumerate(reply.questions, 1):
-            write(f"  {i}. {question}")
+            # Batch questions need numbers for individual refusals; sequential
+            # mode shows a single question and does not need a list marker.
+            prefix = f"{i}. " if session.agent.strategy == "batch" else ""
+            write(f"  {prefix}{question}")
         if reply.finished:
             write("[Finished; follow up, /reset, or /exit.]")
 

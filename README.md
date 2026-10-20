@@ -48,7 +48,7 @@ The model controls completion via `finished`; no question-mark parsing is used. 
 
 `.env` and its variants are gitignored; `.env.example` is safe to commit. Never use a `VITE_` prefix for the key. The backend serves only `dist/`, binds to loopback, limits request size and transcript length, validates messages, rejects unrelated browser origins, and sanitizes error responses. It does not log keys or transcripts.
 
-Chat history is sent through the Node backend to OpenAI on each turn. Survey answers are not sent to the API. Current progress, transcripts, and surveys remain in browser sessionStorage and can be exported as JSON on completion. There is no database, authentication, public deployment, or research-data ingestion endpoint. The transcript is client-supplied: for a controlled/public study, add authenticated sessions and server-owned history, rate limits, participant consent and durable storage as needed. `store: false` is a Responses API setting, not a blanket promise about provider data retention.
+Chat history is sent through the Node backend to OpenAI on each turn. Survey answers are sent to the local results API, not to OpenAI. Current progress is cached in browser sessionStorage; submitted rounds are also saved in local SQLite and can be exported. SQLite stores submitted rounds locally; there is no participant authentication. The transcript is client-supplied: for a controlled/public study, add authenticated sessions and server-owned history, rate limits, participant consent and durable storage as needed. `store: false` is a Responses API setting, not a blanket promise about provider data retention.
 
 The scenario order is fixed, not counterbalanced. Surveys remain prototype items. Real AI output is generated now; old mock-session storage is not loaded. The current interface still offers fictional sample answers to help demonstrate the UI; these are not personalized to dynamically generated questions.
 
@@ -65,3 +65,29 @@ All tests live in `tests/`. See [tests/README.md](tests/README.md) for the cover
 Tests require no API key and make no OpenAI requests. Backend tests bind temporary local ports; frontend tests use jsdom with mocked fetch. Live model behavior and browser layout remain separate checks.
 
 API references: [Responses structured outputs](https://developers.openai.com/api/docs/guides/structured-outputs), [GPT-4.1 mini](https://developers.openai.com/api/docs/models/gpt-4.1-mini).
+
+## Collect participant results locally
+
+Each reflection now POSTs its transcript, six ratings, optional comment, scenario and strategy to `/api/results`. The backend confirms a SQLite write before the UI advances. A random participant UUID groups four scenario records. Duplicate submissions of the same result are idempotent; different answers for an already-saved participant/scenario return 409 rather than overwriting data. Saving failures leave the form available for retry. Unsubmitted conversations are not saved to the database.
+
+Database: `data/study.sqlite` (`results` table, one row per participant/scenario; `result_json` holds the JSON). SQLite uses WAL mode, so back up the directory with the app stopped or use SQLite's backup tooling. The database and exports are gitignored and outside the static web directory. There is no public results-reading API.
+
+```sh
+npm run export:results
+```
+
+This creates `exports/results-<timestamp>.json`, including partial studies. Four distinct scenarios for a participant mean a completed study. Keep the exported files private.
+
+## Share using ngrok
+
+Ensure ngrok is installed and authenticated, and old study/ngrok processes are stopped. An API key is not required to test sharing and saving; it is only needed for AI chat. Then run:
+
+```sh
+npm run share
+```
+
+The command checks ports, builds the frontend, starts ngrok, discovers its HTTPS URL, and starts the local Node server with the correct `PUBLIC_ORIGIN`. It prints the shareable URL once the local server is ready. Readiness checks only that the backend is running; no API key is checked and no OpenAI request is made. To test saving without a key, begin a scenario, select **End & reflect** after the chat error appears, fill all six ratings, and submit. The webpage and API share port **3002** (override with `SHARE_PORT`). There is no need to run `npm run dev` or copy a URL into a command.
+
+Keep this terminal, computer and internet connection running during collection; prevent sleep. Press **Ctrl+C** once to stop both processes. Restart with `npm run share` after changing `.env` or source files. If the public URL changes, send participants the newly printed URL. Port conflicts produce a clear message; the script does not terminate unrelated processes. ngrok's local request inspection is disabled. Depending on the ngrok account/browser, a visit-site interstitial may appear.
+
+This is a public pilot link: anyone with access can submit fabricated results or consume the study's API quota. A process-local cap limits chat to 2,000 requests per UTC day and six concurrent requests; it resets on restart and does not replace account billing limits or participant authentication. Results are client-submitted, not server-verified research evidence. Progress is browser-tab scoped; clearing storage or using another tab can produce a new participant. The study order remains fixed.

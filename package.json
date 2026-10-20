@@ -14,7 +14,9 @@
     "test:backend": "node --test tests/backend/*.test.js",
     "test:frontend": "vitest run",
     "test:watch": "vitest",
-    "test:coverage": "npm run test:backend && vitest run --coverage"
+    "test:coverage": "npm run test:backend && vitest run --coverage",
+    "export": "node scripts/export-results.js",
+    "share": "node scripts/share.js"
   },
   "dependencies": {
     "dotenv": "^18.0.8",

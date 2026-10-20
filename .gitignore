@@ -228,3 +228,10 @@ dist/
 coverage/
 .env.*
 !.env.example
+
+# Local participant data and exports
+data/
+exports/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm

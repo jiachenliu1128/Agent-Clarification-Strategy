@@ -17,6 +17,7 @@ npm run build            # 单独验证生产构建
 
 ## 目录
 
+- `backend/storage.test.js`：SQLite 持久化、重复提交、隔离、覆盖保护，以及 HTTPS 来源下的保存 API。
 - `backend/app.test.js`：Node 内置 test runner + HTTP 请求，直接测试真实 Express app。
 - `frontend/app.test.jsx`：Vitest + React Testing Library + user-event，在 jsdom 中操作真实 React 组件。
 - `frontend/setup.js`：清理 DOM、sessionStorage、mock，以及替代 jsdom 不提供的滚动方法。
@@ -38,6 +39,7 @@ npm run build            # 单独验证生产构建
 | API 校验 | 场景、消息类型、字段长度、消息数量、首尾角色、JSON 和请求体大小 | 无外部服务 |
 | API 错误 | 缺 key、401、429、超时、连接错误、不完整输出和错误脱敏 | 注入假的 OpenAI client |
 | 本地服务 | health、no-store、未知路由、Origin、禁止访问 `.env` / 服务源码 | 无外部服务 |
+| 结果保存 | 写入失败保留问卷、使用同一编号重试、SQLite 重启恢复、重复写入去重、拒绝公开读取 | SQLite 临时文件 / 内存库 |
 | 帮助弹窗 | 打开与关闭不改变进度 | 无 |
 
 覆盖率 HTML：`coverage/frontend/index.html`。覆盖率统计当前只针对前端源码，不把后端接口测试结果混算成一个百分比。

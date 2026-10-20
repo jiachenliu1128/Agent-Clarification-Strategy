@@ -5,13 +5,13 @@ import userEvent from '@testing-library/user-event';
 import App from '../../src/main';
 import { scenarios } from '../../src/data';
 
-const KEY='clarity-live-v2';
+const KEY='clarity-study-v3';
 const question={text:'Let’s understand your needs.',questions:['What is your budget?','What matters most?'],finished:false};
 const final={text:'Here is your personalized plan.',questions:[],finished:true};
 function response(body,ok=true){return {ok,json:async()=>body};}
 function mockReplies(...replies){
- const fetch=vi.fn();
- replies.forEach(reply=>fetch.mockResolvedValueOnce(response(reply)));
+ const queue=[...replies];
+ const fetch=vi.fn((url)=>Promise.resolve(url==='/api/results'?response({saved:true}):response(queue.shift())));
  vi.stubGlobal('fetch',fetch);
  return fetch;
 }
@@ -20,7 +20,7 @@ function seed(overrides={}){
 }
 const click=async name=>userEvent.click(screen.getByRole('button',{name,exact:true}));
 async function start(){await click('Begin conversation');await screen.findByText('Let’s understand your needs.');}
-function requests(fetch){return fetch.mock.calls.map(([,options])=>JSON.parse(options.body));}
+function requests(fetch){return fetch.mock.calls.filter(([url])=>url==='/api/chat').map(([,options])=>JSON.parse(options.body));}
 async function rate(value='4'){
  for(const group of screen.getAllByRole('group'))await userEvent.click(within(group).getByRole('radio',{name:value,exact:true}));
 }
@@ -144,4 +144,12 @@ describe('Reflections and completion',()=>{
  it('help can be opened and dismissed without altering progress',async()=>{
   render(<App/>);await click('How it works');expect(screen.getByRole('dialog')).toHaveTextContent('Your chat messages are sent to OpenAI');await click('Got it');expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
  });
+});
+
+it('keeps unsaved survey answers on failure and retries the same participant/result',async()=>{
+ seed({stage:'survey',messages:[{role:'user',text:'Hi'}],ratings:{0:4,1:4,2:4,3:4,4:4,5:4},comment:'Keep me'});
+ const fetch=vi.fn().mockResolvedValueOnce(response({error:'Disk unavailable'},false)).mockResolvedValueOnce(response({saved:true}));vi.stubGlobal('fetch',fetch);
+ render(<App/>);await click('Next scenario');expect(await screen.findByRole('alert')).toHaveTextContent('not been confirmed saved');
+ expect(screen.getByRole('textbox')).toHaveValue('Keep me');await click('Next scenario');await screen.findByRole('button',{name:'Begin conversation'});
+ expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual(JSON.parse(fetch.mock.calls[1][1].body));
 });

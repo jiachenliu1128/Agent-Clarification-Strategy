@@ -23,18 +23,42 @@ export function validate(body) {
   return contexts[body.scenarioId];
 }
 
-export function createApp({ client, model = 'gpt-4.1-mini' } = {}) {
+export function createApp({ client, model = 'gpt-4.1-mini', store, publicOrigin, dailyChatLimit = 2000 } = {}) {
   const app = express();
   app.disable('x-powered-by');
   app.use('/api', (req, res, next) => {
     res.set('Cache-Control', 'no-store');
     // Local prototype: reject browser requests from unrelated origins.
     const origin = req.get('origin');
-    if (origin && origin !== `http://${req.get('host')}` && !['http://localhost:5173', 'http://127.0.0.1:5173'].includes(origin)) return res.status(403).json({ error: 'Origin is not allowed.' });
+    if (origin && origin !== publicOrigin && origin !== `http://${req.get('host')}` && !['http://localhost:5173', 'http://127.0.0.1:5173'].includes(origin)) return res.status(403).json({ error: 'Origin is not allowed.' });
     next();
   });
   app.use(express.json({ limit: '128kb' }));
   app.get('/api/health', (req, res) => res.json({ ok: true, configured: Boolean(client), model }));
+  app.post('/api/results', (req,res) => {
+    if(!store)return res.status(503).json({error:'Result storage is unavailable. Please retry later.'});
+    try {
+      const {participantId,result}=req.body||{};
+      if(typeof participantId!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(participantId))throw new Error('Invalid participant ID.');
+      if(!result||!Object.hasOwn(contexts,result.scenario)||result.condition!==contexts[result.scenario].strategy)throw new Error('Invalid scenario or condition.');
+      if(!Array.isArray(result.messages)||!result.messages.length||result.messages.length>80)throw new Error('Invalid transcript.');
+      // validate() requires a final user message; results may finish with an assistant.
+      for(const message of result.messages)validate({scenarioId:result.scenario,messages:[{role:'user',text:'validation'},message,{role:'user',text:'validation'}]});
+      if(!result.ratings||Object.keys(result.ratings).length!==6||![0,1,2,3,4,5].every(i=>Number.isInteger(result.ratings[i])&&result.ratings[i]>=1&&result.ratings[i]<=5)||typeof result.comment!=='string'||result.comment.length>10000)throw new Error('Please complete all six ratings.');
+      const clean={scenario:result.scenario,condition:result.condition,messages:result.messages,ratings:result.ratings,comment:result.comment};
+      try {return res.json(store.save(participantId,clean));}
+      catch(error){return res.status(error.status===409?409:503).json({error:error.status===409?error.message:'Could not save your responses. Please retry.'});}
+    }catch(error){return res.status(400).json({error:error.message});}
+  });
+  let day='', dailyCalls=0, activeCalls=0;
+  app.use('/api/chat',(req,res,next)=>{
+    const today=new Date().toISOString().slice(0,10);
+    if(day!==today){day=today;dailyCalls=0;}
+    if(activeCalls>=6||dailyCalls>=dailyChatLimit)return res.status(429).json({error:'Study capacity reached. Please try again later.'});
+    dailyCalls++;activeCalls++;
+    res.once('finish',()=>{activeCalls--;});
+    next();
+  });
   app.post('/api/chat', async (req, res) => {
     let context;
     try { context = validate(req.body); } catch (error) { return res.status(400).json({ error: error.message }); }

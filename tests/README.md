@@ -1,55 +1,44 @@
-# Automated tests
+# 自动化测试
 
-Tests do not require a real API key or make OpenAI requests. Node.js 24 LTS is recommended; Node.js 22.13+ on the 22.x line is also supported.
+测试不读取真实 API 密钥，也不调用模型。建议使用 Node.js 24 LTS；Node.js 22.13 及以上的 22.x 版本也可使用。
 
-## Commands
+## 运行命令
 
 ```sh
-npm test                 # Backend and frontend suites
-npm run test:backend     # HTTP API and backend utility tests
-npm run test:frontend    # React interaction tests
-npm run test:watch       # Frontend watch mode
-npm run test:coverage    # Backend tests and frontend coverage
-npm run build            # Production build validation
+npm test                 # 后端和前端
+npm run test:backend     # HTTP API 与后端工具
+npm run test:frontend    # React 交互
+npm run test:watch       # 前端监听模式
+npm run test:coverage    # 后端测试及前端覆盖率
+npm run build            # 生产构建
 ```
 
-Install dependencies first. No development server or `.env` file is required for the API and frontend suites. Backend HTTP tests use temporary loopback ports allocated by the operating system and close them afterward; they do not occupy development ports 3001 or 5173. Restricted sandboxes must allow local listeners. Share-launcher tests supply explicit environment overrides and fail before starting external services.
+先安装依赖。测试无需启动开发服务器或创建 `.env`。HTTP 测试使用系统分配的临时本机端口，结束后关闭；受限环境需要允许监听本机端口。分享和安装脚本测试不会实际启动外部服务。
 
-## Files
+## 测试文件
 
-- `backend/app.test.js`: real Express HTTP requests with an injected fake OpenAI client.
-- `backend/storage.test.js`: SQLite persistence, duplicate submissions, participant isolation, overwrite protection, and submission requests with a configured HTTPS origin.
-- `backend/results-export.test.js`: participant-grouped JSON exports.
-- `backend/share.test.js` and `backend/share-config.test.js`: launcher preflight failures and fixed-domain arguments.
-- `backend/setup.test.js`: supported Node versions and preservation of existing environment files.
-- `frontend/app.test.jsx`: real React components operated through Vitest, React Testing Library, and user-event in jsdom.
-- `frontend/setup.js`: DOM, sessionStorage, and mock cleanup, plus a replacement for scrolling that jsdom does not implement.
+- `backend/app.test.js`：真实 Express HTTP 请求、假模型、Jetstream 与 OpenAI 两种调用方式、逐轮 SQLite 记录和旧库升级。
+- `backend/storage.test.js`：最终结果 SQLite、参与者隔离、重复提交、防覆盖及 HTTPS 来源。
+- `backend/results-export.test.js`：按参与者 UUID 分组的 JSON 导出。
+- `backend/share.test.js`、`backend/share-config.test.js`：分享脚本预检查及固定域名参数。
+- `backend/setup.test.js`：Node 版本与已有环境文件保护。
+- `frontend/app.test.jsx`：在 jsdom 中通过 React Testing Library 和 user-event 操作真实组件。
+- `frontend/setup.js`：清理 DOM、sessionStorage 和模拟对象。
 
-## Coverage
+## 覆盖范围
 
-| Area | Checks | Mock boundary |
-| --- | --- | --- |
-| Homepage | Agreement before scenarios, homepage on reload, progress preserved | Frontend fetch |
-| Four scenarios | Briefs, automatic openings, scenario IDs, isolated histories, no preset profile answers | Frontend fetch |
-| Conversation | Text input, Enter, Shift+Enter, input composition, empty messages, completion and follow-up | Frontend fetch |
-| Refusal | Exact refusal text and question context, remaining batch questions, next sequential question, duplicate-click prevention | Frontend fetch / backend provider |
-| Flow controls | Skip, proceed, early completion, pending-request controls | Frontend fetch |
-| Recovery | API errors, network failures, timeouts, non-JSON responses, invalid replies, retry without duplicate messages | Frontend fetch |
-| Session | Reload recovery, pending-message recovery, invalid-state fallback | Browser sessionStorage |
-| Survey | Six required ratings, optional comments, back navigation, next-round reset, all four rounds | React state is not mocked |
-| Completion | Thank-you page, grouped JSON download, restart confirmation and cancellation | Blob / URL / download click |
-| Prompts | Strategy mapping, scenario topics, no preset participant answers, history order, model parameters | Fake OpenAI client |
-| Question budget | Six-question total, per-turn limits, invalid model response rejection | Fake OpenAI client |
-| API validation | Scenario, roles, field lengths, transcript size, JSON, request body limits | No external service |
-| API errors | Missing key, authentication, quota, timeout, connection failures, incomplete output, sanitized errors | Fake OpenAI client |
-| Local service | Health, no-store headers, unknown routes, origins, blocked environment and source files | No external service |
-| Saving | Form retained on failure, same participant on retry, SQLite reopen, deduplication, no public reads | Temporary SQLite files / in-memory databases |
-| Help | Open and dismiss without changing progress | None |
+| 范围 | 主要检查 |
+| --- | --- |
+| 参与者入口 | 同意后进入场景、刷新返回首页、恢复进度 |
+| 四个场景 | 自动开场白、正确场景和策略、隔离对话、没有预设角色答案 |
+| 对话操作 | 输入与回车、拒答、跳过、直接继续、追问、完成与提前结束 |
+| 错误恢复 | API 和网络错误、超时、坏响应、重试不重复消息 |
+| 逐轮数据 | 完整聊天、操作标记、结束原因、错误与重试次数、六项评分、旧库记录保留 |
+| 最终结果 | 提交失败保留表单、重试幂等、参与者隔离、避免覆盖、按 UUID 导出 |
+| 模型约束 | Batch / Sequential 提示词、六题上限、隐藏未披露的信息、输出校验与错误脱敏 |
+| 分享与安全 | 服务健康检查、来源限制、隐藏环境文件、分享配置与端口预检查 |
+| 界面完成流程 | 四轮反馈、感谢页、JSON 下载、重新开始确认 |
 
-The HTML coverage report is at `coverage/frontend/index.html`. Coverage percentages describe frontend source only; backend integration results are not combined into that percentage.
+前端覆盖率 HTML 位于 `coverage/frontend/index.html`，不与后端 HTTP 测试合并为一个百分比。
 
-## Limits
-
-jsdom tests verify interaction logic, not CSS layout, mobile appearance, native downloads, or browser compatibility. Controlled model responses test request and response handling; they do not establish that a real model follows every natural-language instruction. Real API credentials, billing, model access, output quality, ngrok connectivity, and deployment environment loading require separate integration checks.
-
-For new tests, inject a fake OpenAI client and mock frontend `fetch`. Do not read real secrets or import the listening server entry point into API tests. Setup tests use temporary environment files; share tests must remain isolated from actual network services.
+jsdom 验证交互逻辑，不能替代真实浏览器的布局、移动端外观或原生下载检查。假模型回复验证接口处理，不证明真实模型一定遵循自然语言提示词。真实模型权限、额度、回复质量、ngrok 网络和运行环境配置仍需独立联调。

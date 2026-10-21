@@ -11,7 +11,7 @@ const final={text:'Here is your personalized plan.',questions:[],finished:true};
 function response(body,ok=true){return {ok,json:async()=>body};}
 function mockReplies(...replies){
  const queue=[...replies];
- const fetch=vi.fn((url)=>Promise.resolve(url==='/api/results'?response({saved:true}):response(queue.shift())));
+ const fetch=vi.fn((url)=>Promise.resolve(url==='/api/chat'?response(queue.shift()):response({saved:true})));
  vi.stubGlobal('fetch',fetch);
  return fetch;
 }
@@ -24,11 +24,12 @@ function render(ui){
  return view;
 }
 function seed(overrides={}){
- sessionStorage.setItem(KEY,JSON.stringify({agreedAt:'2026-10-20T00:00:00Z',index:0,stage:'intro',messages:[],turn:0,finished:false,results:[],ratings:{},comment:'',...overrides}));
+ sessionStorage.setItem(KEY,JSON.stringify({participantId:'11111111-1111-4111-8111-111111111111',agreedAt:'2026-10-20T00:00:00Z',index:0,stage:'intro',messages:[],turn:0,finished:false,endReason:null,results:[],ratings:{},comment:'',...overrides}));
 }
 const click=async name=>userEvent.click(screen.getByRole('button',{name,exact:true}));
 async function start(){await click('Begin conversation');await screen.findByText('Let’s understand your needs.');}
 function requests(fetch){return fetch.mock.calls.filter(([url])=>url==='/api/chat').map(([,options])=>JSON.parse(options.body));}
+function savedRequests(fetch,path){return fetch.mock.calls.filter(([url])=>url===path).map(([,options])=>JSON.parse(options.body));}
 async function rate(value='4'){
  for(const group of screen.getAllByRole('group'))await userEvent.click(within(group).getByRole('radio',{name:value,exact:true}));
 }
@@ -40,7 +41,7 @@ describe('Scenario briefing and conversation',()=>{
   expect(screen.queryByText(/1,800|280,000|5 days in Paris/)).not.toBeInTheDocument();
   expect(screen.getByText(opening,{exact:false})).toBeInTheDocument();
   await start();
-  expect(requests(fetch)).toEqual([{scenarioId:id,messages:[{role:'user',text:opening,auto:true}]}]);
+  expect(requests(fetch)).toEqual([{sessionId:'11111111-1111-4111-8111-111111111111',scenarioId:id,messages:[{role:'user',text:opening,auto:true,action:'opening'}]}]);
   expect(screen.getByRole('heading',{name:`Agent 0${index+1}`})).toBeInTheDocument();
   expect(screen.getAllByRole('button',{name:'refuse to answer'})).toHaveLength(2);
  });
@@ -50,9 +51,11 @@ describe('Scenario briefing and conversation',()=>{
   await userEvent.type(input,'A relaxed trip.');await click('Send message');
   await screen.findByText(final.text);
   expect(requests(fetch)[1].messages.at(-1).text).toBe('A relaxed trip.');
+  expect(requests(fetch)[1].messages.at(-1).action).toBe('answer');
   expect(screen.getByRole('button',{name:'Continue to reflection'})).toBeEnabled();
   await userEvent.type(input,'Please revise the second day.{Enter}');
   await screen.findByText('Updated plan.');expect(fetch).toHaveBeenCalledTimes(3);
+  expect(requests(fetch)[2].messages.at(-1).action).toBe('followup');
  });
  it('blocks empty messages, preserves Shift+Enter and IME composition, without supplying preset answers',async()=>{
   const fetch=mockReplies(question);render(<App/>);await start();
@@ -67,7 +70,7 @@ describe('Scenario briefing and conversation',()=>{
  it('refuses one batch question with exact context, keeping other questions enabled',async()=>{
   const fetch=mockReplies(question,{text:'That’s fine.',questions:[],finished:false},final);render(<App/>);await start();
   await userEvent.click(screen.getAllByRole('button',{name:'refuse to answer'})[0]);await screen.findByText('That’s fine.');
-  expect(requests(fetch)[1].messages.at(-1)).toEqual({role:'user',text:'I refuse to answer this question',refusedQuestion:'What is your budget?'});
+  expect(requests(fetch)[1].messages.at(-1)).toEqual({role:'user',text:'I refuse to answer this question',action:'refuse',refusedQuestion:'What is your budget?'});
   const buttons=screen.getAllByRole('button',{name:'refuse to answer'});
   expect(buttons[0]).toBeDisabled();expect(buttons[1]).toBeEnabled();
   await userEvent.click(buttons[0]);expect(fetch).toHaveBeenCalledTimes(2);
@@ -82,9 +85,9 @@ describe('Scenario briefing and conversation',()=>{
   expect(buttons[0]).toBeDisabled();expect(buttons[1]).toBeEnabled();
   expect(requests(fetch)[1].messages.at(-1).text).toBe('I refuse to answer this question');
  });
- it.each([['Skip questions','I prefer to skip this question.'],['Proceed with what I shared','Please proceed with the information available.']])('%s sends the control message',async(button,text)=>{
+ it.each([['Skip questions','I prefer to skip this question.','skip'],['Proceed with what I shared','Please proceed with the information available.','proceed']])('%s sends the control message',async(button,text,action)=>{
   const fetch=mockReplies(question,final);render(<App/>);await start();await click(button);await screen.findByText(final.text);
-  expect(requests(fetch)[1].messages.at(-1).text).toBe(text);
+   expect(requests(fetch)[1].messages.at(-1)).toMatchObject({text,action});
  });
  it('blocks duplicate submissions and navigation while a response is pending',async()=>{
   let resolve;const fetch=vi.fn(()=>new Promise(r=>{resolve=r;}));vi.stubGlobal('fetch',fetch);render(<App/>);
@@ -106,12 +109,15 @@ describe('Errors and session recovery',()=>{
   const fetch=vi.fn().mockImplementationOnce(failure).mockResolvedValueOnce(response(question));vi.stubGlobal('fetch',fetch);render(<App/>);
   await click('Begin conversation');expect(await screen.findByRole('alert')).toHaveTextContent(text);
   await click('Retry response');await screen.findByText(question.text);
-  expect(requests(fetch)[0]).toEqual(requests(fetch)[1]);expect(screen.getAllByText(scenarios[0].opening,{exact:true})).toHaveLength(1);
+   expect(requests(fetch)[0].messages).toEqual(requests(fetch)[1].messages);
+   expect(requests(fetch)[1].retry).toBe(true);
+   expect(screen.getAllByText(scenarios[0].opening,{exact:true})).toHaveLength(1);
  });
  it('restores pending messages after reload and retries without creating another opening',async()=>{
   seed({stage:'chat',messages:[{role:'user',text:scenarios[0].opening,auto:true}]});const fetch=mockReplies(question);render(<App/>);
   expect(screen.getByRole('alert')).toHaveTextContent('pending');expect(fetch).not.toHaveBeenCalled();await click('Retry response');await screen.findByText(question.text);
   expect(requests(fetch)[0].messages).toHaveLength(1);
+  expect(requests(fetch)[0].retry).toBe(true);
  });
  it('persists conversation and restores it without a network request',async()=>{
   const fetch=mockReplies(question);const view=render(<App/>);await start();
@@ -125,13 +131,16 @@ describe('Errors and session recovery',()=>{
 
 describe('Reflections and completion',()=>{
  it('requires all ratings, keeps optional comments, and preserves edits when returning to chat',async()=>{
-  mockReplies(question);render(<App/>);await start();await click('End & reflect');await click('Next scenario');
+   const fetch=mockReplies(question);render(<App/>);await start();await click('End & reflect');await click('Next scenario');
   expect(screen.getByRole('heading',{name:'How did that feel?'})).toBeInTheDocument();
   await rate();await userEvent.type(screen.getByRole('textbox'),'Helpful experience.');await click('Back to conversation');
   expect(screen.getByText(question.text)).toBeInTheDocument();await click('End & reflect');expect(screen.getByRole('textbox')).toHaveValue('Helpful experience.');
   expect(screen.getAllByRole('radio',{checked:true})).toHaveLength(6);await click('Next scenario');
   expect(screen.getByRole('button',{name:'Begin conversation'})).toBeInTheDocument();
   const saved=JSON.parse(sessionStorage.getItem(KEY));expect(saved.index).toBe(1);expect(saved.ratings).toEqual({});expect(saved.results[0].comment).toBe('Helpful experience.');
+   expect(savedRequests(fetch,'/api/end').map(r=>r.endReason)).toEqual(['early_end','early_end']);
+   expect(savedRequests(fetch,'/api/reflection')[0].comment).toBe('Helpful experience.');
+   expect(savedRequests(fetch,'/api/results')[0].result.comment).toBe('Helpful experience.');
  });
  it('completes all four scenarios, exports results and resets only after confirmation',async()=>{
   const fetch=mockReplies(final,final,final,final);
@@ -145,6 +154,9 @@ describe('Reflections and completion',()=>{
   expect(screen.getByText('Thank you for sharing your perspective.')).toBeInTheDocument();
   expect(requests(fetch).map(r=>r.scenarioId)).toEqual(['paris','tokyo','retirement','chicago']);
   expect(requests(fetch).every(r=>r.messages.length===1)).toBe(true);
+   expect(savedRequests(fetch,'/api/end').map(r=>r.endReason)).toEqual(Array(4).fill('completed'));
+   expect(savedRequests(fetch,'/api/reflection')).toHaveLength(4);
+   expect(savedRequests(fetch,'/api/results')).toHaveLength(4);
   await click('Download demo responses');expect(anchor).toHaveBeenCalledOnce();expect(revoke).toHaveBeenCalledWith('blob:test');
   const participant=Object.values(exported)[0];expect(Object.keys(exported)).toHaveLength(1);expect(Object.values(participant.results).map(r=>r.condition)).toEqual(['batch','sequential','batch','sequential']);expect(participant.results.chicago.ratings['5']).toBe(4);
   await click('Start again');await click('Close dialog');expect(screen.getByText('Thank you for sharing your perspective.')).toBeInTheDocument();
@@ -152,16 +164,42 @@ describe('Reflections and completion',()=>{
   expect(screen.getByRole('button',{name:'I agree — continue'})).toBeInTheDocument();expect(JSON.parse(sessionStorage.getItem(KEY)).results).toEqual([]);
  });
  it('help can be opened and dismissed without altering progress',async()=>{
-  render(<App/>);await click('How it works');expect(screen.getByRole('dialog')).toHaveTextContent('Your chat messages are sent to OpenAI');await click('Got it');expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+   render(<App/>);await click('How it works');expect(screen.getByRole('dialog')).toHaveTextContent('Your chat messages go through the backend');await click('Got it');expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
  });
+});
+
+it('keeps the chat open when saving the ending fails, then retries the same ending',async()=>{
+ let attempts=0;
+ const fetch=vi.fn(url=>Promise.resolve(url==='/api/chat'?response(question):url==='/api/end'&&++attempts===1?response({error:'Disk unavailable'},false):response({saved:true})));
+ vi.stubGlobal('fetch',fetch);render(<App/>);await start();
+ await click('End & reflect');
+ expect(await screen.findByRole('alert')).toHaveTextContent('Disk unavailable');
+ expect(screen.getByRole('heading',{name:'Agent 01'})).toBeInTheDocument();
+ await click('End & reflect');
+ expect(await screen.findByRole('heading',{name:'How did that feel?'})).toBeInTheDocument();
+ expect(savedRequests(fetch,'/api/end')).toHaveLength(2);
+ expect(savedRequests(fetch,'/api/end')[0]).toEqual(savedRequests(fetch,'/api/end')[1]);
 });
 
 it('keeps unsaved survey answers on failure and retries the same participant/result',async()=>{
  seed({stage:'survey',messages:[{role:'user',text:'Hi'}],ratings:{0:4,1:4,2:4,3:4,4:4,5:4},comment:'Keep me'});
- const fetch=vi.fn().mockResolvedValueOnce(response({error:'Disk unavailable'},false)).mockResolvedValueOnce(response({saved:true}));vi.stubGlobal('fetch',fetch);
+  const fetch=vi.fn().mockResolvedValueOnce(response({error:'Disk unavailable'},false)).mockResolvedValueOnce(response({saved:true})).mockResolvedValueOnce(response({saved:true}));vi.stubGlobal('fetch',fetch);
  render(<App/>);await click('Next scenario');expect(await screen.findByRole('alert')).toHaveTextContent('not been confirmed saved');
  expect(screen.getByRole('textbox')).toHaveValue('Keep me');await click('Next scenario');await screen.findByRole('button',{name:'Begin conversation'});
  expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual(JSON.parse(fetch.mock.calls[1][1].body));
+});
+
+it('does not advance when the final results save fails after the reflection save',async()=>{
+ seed({stage:'survey',messages:[{role:'user',text:'Hi'}],ratings:{0:4,1:4,2:4,3:4,4:4,5:4},comment:'Keep me',endReason:'early_end'});
+ let resultAttempts=0;
+ const fetch=vi.fn(url=>Promise.resolve(url==='/api/reflection'?response({saved:true}):url==='/api/results'&&++resultAttempts===1?response({error:'Result disk unavailable'},false):response({saved:true})));
+ vi.stubGlobal('fetch',fetch);render(<App/>);await click('Next scenario');
+ expect(await screen.findByRole('alert')).toHaveTextContent('Result disk unavailable');
+ expect(screen.getByRole('textbox')).toHaveValue('Keep me');
+ await click('Next scenario');
+ await screen.findByRole('button',{name:'Begin conversation'});
+ expect(savedRequests(fetch,'/api/reflection')).toHaveLength(2);
+ expect(savedRequests(fetch,'/api/results')[0]).toEqual(savedRequests(fetch,'/api/results')[1]);
 });
 
  it('shows the homepage again after reload and resumes only after agreement',async()=>{

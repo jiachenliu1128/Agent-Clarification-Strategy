@@ -223,6 +223,7 @@ __marimo__/
 node_modules/
 dist/
 .env
+data/
 
 # Automated test reports
 coverage/

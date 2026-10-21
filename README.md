@@ -1,117 +1,83 @@
-# Clarity — Human–AI Conversation Study
+# Clarity：人机对话研究
 
-React + Vite frontend with a Node.js / Express backend and OpenAI Responses API. Use Node.js 24 LTS (Node.js 22.13+ on the 22.x line is also supported). The test tools require this newer runtime.
+本项目使用 React + Vite 前端、Node.js + Express 后端和 SQLite 数据库，研究用户对 AI 澄清提问方式的体验。后端支持 Jetstream 的 OpenAI 兼容 Chat Completions API，以及 OpenAI Responses API。建议使用 Node.js 24 LTS；Node.js 22.13 及以上的 22.x 版本也可使用。
 
-## Setup on another computer
+## 在电脑上安装与启动
 
-1. Install **Node.js 24 LTS** (includes npm), download or clone this project, and open a terminal in the project directory.
-2. Install dependencies and build:
+1. 安装 Node.js 24 LTS（包含 npm），下载或克隆项目，在项目目录打开终端。
+2. 安装锁定版本的依赖并构建网页：
 
 ```sh
 npm run setup
 ```
 
-The setup script works without an existing `node_modules` directory. It checks the Node version, installs locked dependencies with `npm ci`, creates an empty `.env` if one does not exist, and builds the webpage. Add `OPENAI_API_KEY` to `.env` to enable AI chat. Installation requires internet access. If it fails, resolve the reported error and rerun the command. Stop development servers before reinstalling dependencies.
+`setup` 会检查 Node 版本、执行 `npm ci`、在不存在时创建空的 `.env`，然后构建网页。安装需要联网。已有的 `.env` 不会被覆盖；重新安装依赖前请停止开发服务器。
 
-3. Start local development:
+3. 根据所用模型服务配置项目根目录的 `.env`。在有权访问 Jetstream 的 CS562 虚拟机上可使用：
+
+```dotenv
+JETSTREAM_MODEL=gpt-oss-120b
+JETSTREAM_BASE_URL=https://llm.jetstream-cloud.org/gpt-oss-120b/v1/
+# 可选；逐轮聊天数据库默认在 data/clarity.sqlite
+DATABASE_PATH=data/clarity.sqlite
+PORT=3001
+```
+
+另一种方式是移除两个 `JETSTREAM_` 变量，配置 `OPENAI_API_KEY`；可选的 `OPENAI_MODEL` 默认为 `gpt-4.1-mini`。请勿把真实密钥提交到 Git。没有可用模型凭据时，仍可检查网页和反馈保存，但无法获得 AI 回复。
+
+4. 启动开发环境：
 
 ```sh
 npm run dev
 ```
 
-Open http://127.0.0.1:5173. Alternatively, run `npm start` and open http://127.0.0.1:3001 to use the built webpage.
+在运行服务的机器上打开 http://127.0.0.1:5173。也可以在两个终端分别运行 `npm run dev:server` 和 `npm run dev:client`。使用生产构建时，运行 `npm run build`、`npm start`，并打开 http://127.0.0.1:3001。`npm run preview` 只预览静态文件，不代理 API。修改 `.env` 后需要重启后端；端口被占用时先停止旧进程。通过 SSH 端口转发访问虚拟机时，应打开转发后的本机地址。
 
-AI chat requires `OPENAI_API_KEY` in the local `.env` file. Without a key, you can still test the webpage and survey saving. SQLite is created automatically when the backend first starts; no separate database installation is needed. Each computer has its own database, which is not automatically synchronized with other computers.
+## 研究流程
 
-For public sharing, install ngrok on that computer and configure your account's authtoken, then run `npm run share`. For a fixed URL, set `NGROK_URL` in `.env` to your own account's assigned domain. Do not copy another person's key or domain configuration. Local `.env` files, databases, and exports are not distributed through Git.
+| 顺序 | 类别 | 场景 ID | 内容 | 澄清策略 |
+| --- | --- | --- | --- | --- |
+| 1 | 旅行 | `paris` | 巴黎旅行规划 | Batch：集中提问 |
+| 2 | 旅行 | `tokyo` | 东京旅行规划 | Sequential：逐步提问 |
+| 3 | 财务 | `retirement` | 虚构退休投资账户 | Batch：集中提问 |
+| 4 | 财务 | `chicago` | 虚构芝加哥出租房投资 | Sequential：逐步提问 |
 
-Restart after editing `.env`. Stop old processes first if the ports are occupied.
+参与者先看到研究说明并点击 **I agree — continue**，再进入四个场景。每次刷新都会先返回说明首页；再次点击同意后恢复当前场景、聊天或反馈。场景只给出目标，没有预设预算、时长、偏好或财务情况；用户应自行给出虚构回答，避免输入真实身份或财务信息。界面采用单列布局，并显示当前场景进度。
 
-Separate terminals are also supported: `npm run dev:server` and `npm run dev:client`.
+Agent 只收到场景主题和对话中披露的信息。后端读取 `System_Prompts/Batch.md` 与 `System_Prompts/Sequential.md`，前端不能指定系统提示词、策略或模型。两种策略最多提出六个澄清问题；Sequential 每轮最多一个问题，Batch 只集中提出一次列表。每个问题都有 **refuse to answer** 按钮，拒答会把具体问题作为上下文发给 Agent。用户也可以跳过、要求直接给建议、建议后继续追问，或提前结束并填写反馈。
 
-For a built local app: `npm run build` then `npm start`; open http://127.0.0.1:3001. `npm run preview` previews static assets only and does not proxy API requests; use `npm start` for the full application.
+模型响应中的 `finished` 字段表示是否给出建议。请求失败时，界面显示错误并允许重试；重试沿用待处理消息，不在对话中重复添加。上游模型可能已处理一个后来超时的请求，因此原型不保证上游恰好执行一次。
 
-## API and model behavior
+## 后端 API
 
-- `GET /api/health`: readiness, key-presence boolean, and configured model; never the key.
-- `POST /api/chat`: `{ scenarioId, messages }` → `{ text, questions, finished }`.
-- Messages have `role` (`user` or `assistant`), `text`, optional assistant `questions`, and optional user `refusedQuestion`.
-- Uses the official OpenAI Node SDK and Responses API, structured JSON output, `store: false`, 45-second upstream timeout, and no automatic SDK retries.
-- Models must support Responses API and strict structured outputs. A configured key is not evidence of model access or available quota.
-- The server reads `System_Prompts/Batch.md` and `Sequential.md`. The client cannot choose a system prompt, strategy, or model.
+- `GET /api/health`：返回服务状态、是否配置模型凭据及模型名称，不返回密钥。
+- `POST /api/chat`：提交 `{ sessionId, scenarioId, messages, retry? }`，返回 `{ text, questions, finished }`；保存提交的完整对话和模型回复。重试时传 `retry: true`。
+- `POST /api/end`：提交 `{ sessionId, scenarioId, messages, endReason }`，返回 `{ saved: true }`；立即保存完整对话及 `completed`（完成）或 `early_end`（提前结束），无需等待反馈提交。
+- `POST /api/reflection`：提交 `{ sessionId, scenarioId, messages, ratings, comment, endReason? }`，返回 `{ saved: true }`；保存完整对话、六项 1–5 分评分和可选评论。
+- `POST /api/results`：提交 `{ participantId, result }`；保存供研究者导出的最终场景结果。重复提交完全相同的结果是幂等操作；同一参与者同一场景若提交不同结果，返回 409，不覆盖旧数据。
 
-| Order | Context | Scenario ID | Strategy |
-| --- | --- | --- | --- |
-| 1 | Travel | paris | Batch |
-| 2 | Travel | tokyo | Sequential |
-| 3 | Financial | retirement | Batch |
-| 4 | Financial | chicago | Sequential |
+每条消息包含 `role`（`user` 或 `assistant`）和 `text`。助手消息可包含 `questions`、`finished`；用户消息可包含 `refusedQuestion` 和 `action`。支持的操作标记为 `opening`、`answer`、`refuse`、`skip`、`proceed`、`followup`。
 
-Scenarios provide only a goal. Budget, duration, preferences, and financial circumstances are elicited during the conversation, not predetermined. Both strategies have a six-question total budget; sequential output is capped at one question per response. Batch asks its list once. Each question has a `refuse to answer` button; the visible message remains `I refuse to answer this question` and carries the specific declined question as context. A single batch refusal leaves other questions available. The integration prompt explicitly defines this UI behavior in addition to the original Batch prompt. Proceeding or submitting the remaining answer requests a recommendation.
+配置 Jetstream 两个变量时，后端调用 OpenAI 兼容 Chat Completions 接口；否则在配置 `OPENAI_API_KEY` 时使用 OpenAI Responses API（`store: false`）。两种方式都要求模型支持相应接口和结构化 JSON 输出。SDK 上游超时为 45 秒，且不自动重试。配置地址或密钥不代表必然有访问权限或可用额度。
 
-The model controls completion via `finished`; no question-mark parsing is used. Network and API failures display an actionable error and a retry button. Retry reuses the pending message without duplicating it. Reloading a pending conversation also allows retry. A request that timed out after provider processing may still have incurred usage; this prototype does not guarantee exactly-once upstream execution.
+## 数据保存与导出
 
-## Data and scope
+每个浏览器标签页生成随机参与者 UUID，同一个 ID 用于四个场景的逐轮对话和最终结果。浏览器的 `sessionStorage` 保存刷新恢复所需的进度。后端使用**两套本地 SQLite 数据**，都位于运行后端的电脑上，不会自动同步到其他电脑或 GitHub：
 
-`.env` and its variants are gitignored. Never use a `VITE_` prefix for the key. The backend serves only `dist/`, binds to loopback, limits request size and transcript length, validates messages, rejects unrelated browser origins, and sanitizes error responses. It does not log keys or transcripts.
+| 文件与表 | 内容 |
+| --- | --- |
+| `data/clarity.sqlite`：`conversations`、`reflections` | 每个场景最新的完整对话、操作标记、完成或提前结束、重试与错误次数，以及六项评分和评论；可用 `DATABASE_PATH` 改变此文件路径 |
+| `data/study.sqlite`：`results` | 每位参与者每个已提交场景的一条结果，供研究者导出；结果内容含对话、策略、评分和评论 |
 
-Chat history is sent through the Node backend to OpenAI on each turn. Survey answers are sent to the local results API, not to OpenAI. Current progress is cached in browser sessionStorage; submitted rounds are also saved in local SQLite and can be exported. SQLite stores submitted rounds locally; there is no participant authentication. The transcript is client-supplied: for a controlled/public study, add authenticated sessions and server-owned history, rate limits, participant consent and durable storage as needed. `store: false` is a Responses API setting, not a blanket promise about provider data retention.
+前端在每轮聊天后更新第一套数据，结束聊天时保存结束原因；提交反馈时会请求两套数据库，**两次保存都确认成功后**才进入下一场景。两套保存不是跨数据库的单一事务：如果第二次保存失败，页面会保留反馈表单供重试。第一套数据库保存的是每个场景的最新完整对话，而不是每轮各自不可修改的版本；模型错误只记录次数及最后一次状态，不保存上游错误正文。旧版 `clarity.sqlite` 会增加必要字段而保留原有记录。
 
-The scenario order is fixed, not counterbalanced. Surveys remain prototype items. Real AI output is generated now; old mock-session storage is not loaded. The interface does not offer preset profile details or sample answers.
-
-## Validation
-
-All tests live in `tests/`. See [tests/README.md](tests/README.md) for the coverage matrix, mock boundaries, and limitations.
-
-- `npm test`: backend HTTP integration tests and frontend React interaction tests.
-- `npm run test:backend` / `npm run test:frontend`: run one suite.
-- `npm run test:watch`: watch frontend tests.
-- `npm run test:coverage`: backend suite plus frontend HTML coverage in `coverage/frontend/`.
-- `npm run build`: validate the production bundle.
-
-Tests require no API key and make no OpenAI requests. Backend tests bind temporary local ports; frontend tests use jsdom with mocked fetch. Live model behavior and browser layout remain separate checks.
-
-API references: [Responses structured outputs](https://developers.openai.com/api/docs/guides/structured-outputs), [GPT-4.1 mini](https://developers.openai.com/api/docs/models/gpt-4.1-mini).
-
-## Collect participant results locally
-
-Each reflection now POSTs its transcript, six ratings, optional comment, scenario and strategy to `/api/results`. The backend confirms a SQLite write before the UI advances. A random participant UUID groups four scenario records. Duplicate submissions of the same result are idempotent; different answers for an already-saved participant/scenario return 409 rather than overwriting data. Saving failures leave the form available for retry. Unsubmitted conversations are not saved to the database.
-
-Database: `data/study.sqlite` (`results` table, one row per participant/scenario; `result_json` holds the JSON). SQLite uses WAL mode, so back up the directory with the app stopped or use SQLite's backup tooling. The database and exports are gitignored and outside the static web directory. There is no public results-reading API.
+研究者导出已提交结果：
 
 ```sh
 npm run export
 ```
 
-This creates `exports/results-<timestamp>.json`, including partial studies. Four distinct scenarios for a participant mean a completed study. Keep the exported files private.
-
-## Share using ngrok
-
-Ensure ngrok is installed and authenticated, and old study/ngrok processes are stopped. An API key is not required to test sharing and saving; it is only needed for AI chat. Then run:
-
-```sh
-npm run share
-```
-
-To use the same URL on each restart, copy your account's assigned/reserved domain from https://dashboard.ngrok.com/domains and add this to `.env`:
-
-```dotenv
-NGROK_URL=https://YOUR-ASSIGNED-DOMAIN.ngrok-free.app
-```
-
-Use the exact domain shown in your account (it may have a different suffix). Do not invent a domain or assume an old randomly generated URL is reserved. `npm run share` passes this origin as ngrok's `--url` and still configures the backend automatically. If ngrok rejects the domain, startup fails instead of silently switching to another URL. Leaving `NGROK_URL` unset preserves the default behavior. A fixed address does not keep the app online after the local server/tunnel stops.
-
-The command checks ports, builds the frontend, starts ngrok, discovers its HTTPS URL, and starts the local Node server with the correct `PUBLIC_ORIGIN`. It prints the shareable URL once the local server is ready. Readiness checks only that the backend is running; no API key is checked and no OpenAI request is made. To test saving without a key, begin a scenario, select **End & reflect** after the chat error appears, fill all six ratings, and submit. The webpage and API share port **3002** (override with `SHARE_PORT`). There is no need to run `npm run dev` or copy a URL into a command.
-
-Keep this terminal, computer and internet connection running during collection; prevent sleep. Press **Ctrl+C** once to stop both processes. Restart with `npm run share` after changing `.env` or source files. If the public URL changes, send participants the newly printed URL. Port conflicts produce a clear message; the script does not terminate unrelated processes. ngrok's local request inspection is disabled. Depending on the ngrok account/browser, a visit-site interstitial may appear.
-
-This is a public pilot link: anyone with access can submit fabricated results or consume the study's API quota. A process-local cap limits chat to 2,000 requests per UTC day and six concurrent requests; it resets on restart and does not replace account billing limits or participant authentication. Results are client-submitted, not server-verified research evidence. Progress is browser-tab scoped; clearing storage or using another tab can produce a new participant. The study order remains fixed.
-
-## Participant entry and JSON format
-
-Participants first see a concise study description and must click **I agree — continue** before entering the scenarios. Every page load or refresh shows the study homepage first. Clicking Agree resumes the saved scenario, conversation, or reflection without clearing participant data. The interface uses a single column with one scenario progress indicator.
-
-Both `npm run export` and the participant download group JSON by participant UUID:
+命令读取 `data/study.sqlite`，生成 `exports/results-<timestamp>.json`，包含未完成全部四轮的参与者。四个不同场景都已提交才算完成研究。`npm run export` **不包含**仅保存在 `data/clarity.sqlite` 中、尚未提交的对话。参与者完成后也可以下载同样按 UUID 分组的 JSON；研究者导出含数据库提交时间，浏览器下载不含该时间。例如：
 
 ```json
 {
@@ -124,4 +90,56 @@ Both `npm run export` and the participant download group JSON by participant UUI
 }
 ```
 
-Researcher exports include database submission timestamps; browser downloads omit those timestamps. SQLite still stores one row per submitted scenario for safe incremental saves; existing data does not need migration. Re-export to get the grouped format; older export files are unchanged.
+在后端机器的项目目录查看逐轮数据量：
+
+```sh
+python3 - <<'PY'
+import sqlite3
+db = sqlite3.connect('data/clarity.sqlite')
+for row in db.execute('SELECT scenario_id, end_reason, COUNT(*) FROM conversations GROUP BY scenario_id, end_reason ORDER BY scenario_id'):
+    print(row)
+db.close()
+PY
+```
+
+数据库使用本地文件并已被 Git 忽略。备份运行中的 SQLite 数据时，应先停止应用或使用 SQLite 备份工具；`data/study.sqlite` 使用 WAL 模式。保管好数据库和导出文件。后端没有公开读取参与者结果的 API。
+
+## 通过 ngrok 分享测试链接
+
+在分享链接的电脑上安装并登录 ngrok，配置该账号的 authtoken，再运行：
+
+```sh
+npm run share
+```
+
+如需固定网址，将**自己账号中分配的域名**填入 `.env`；不要使用别人的密钥或域名：
+
+```dotenv
+NGROK_URL=https://YOUR-ASSIGNED-DOMAIN.ngrok-free.app
+```
+
+域名以 ngrok 账号后台实际显示为准，不能自行猜测；如果域名被拒绝，启动会报错，不会悄悄切换地址。未设置 `NGROK_URL` 时使用 ngrok 默认网址。固定网址也不意味着本机服务关闭后网页仍可访问。
+
+`npm run share` 会检查端口、构建前端、启动 ngrok、取得 HTTPS 地址，并用正确的 `PUBLIC_ORIGIN` 启动本地 Node 服务；网页和 API 共用 3002 端口（可通过 `SHARE_PORT` 修改）。无需同时运行 `npm run dev`。终端会在服务就绪后显示链接；该就绪检查不调用模型。收集期间请保持电脑、终端和网络在线并防止休眠；按一次 **Ctrl+C** 停止。修改代码或 `.env` 后重新启动；网址变化时需重新发给参与者。ngrok 的本地请求检查已关闭，浏览器仍可能显示 ngrok 的访问提示页。
+
+这是公开试用链接：知道网址的人可能提交虚构数据或消耗 API 额度。进程内限制为每天 UTC 时间最多 2,000 次聊天请求和最多 6 个并发请求；重启会重置计数，不能替代模型账户限额或参与者身份验证。
+
+## 范围与隐私
+
+`.env`、数据库、导出文件已被 Git 忽略；`.env.example` 可安全提交。不要用 `VITE_` 前缀保存密钥。后端只提供 `dist/` 中的静态资源、只监听本机回环地址，并限制请求大小与对话长度、校验消息、拒绝无关浏览器来源、清理错误响应；不在日志记录密钥或完整对话。聊天消息会发送到所配置的 AI 服务以获得回复；问卷评分保存在本地数据库。
+
+目前仍是研究原型：没有参与者登录，完整对话由浏览器提交，结果不是服务器独立验证的研究证据。公开收集真实数据前，需要评估知情同意、身份验证、访问控制、数据保留与删除规则等。`store: false` 仅是 Responses API 的设置，不代表所有服务商的数据保留政策。场景顺序固定，尚未做顺序平衡；问卷也是原型。界面没有预设角色卡答案或示例回答。
+
+## 测试
+
+测试位于 `tests/`，详见 [tests/README.md](tests/README.md)。
+
+- `npm test`：后端 HTTP 与工具测试、前端 React 交互测试。
+- `npm run test:backend` / `npm run test:frontend`：分别运行。
+- `npm run test:watch`：监听前端测试。
+- `npm run test:coverage`：运行后端测试并生成前端覆盖率报告。
+- `npm run build`：验证生产构建。
+
+自动化测试无需真实 API 密钥，也不会调用模型。后端测试使用临时本机端口和 SQLite；前端使用 jsdom 模拟 `fetch`。真实模型输出、ngrok 网络、浏览器布局和最终研究效果仍需单独验证。
+
+API 参考：[Responses 结构化输出](https://developers.openai.com/api/docs/guides/structured-outputs)、[GPT-4.1 mini 模型](https://developers.openai.com/api/docs/models/gpt-4.1-mini)。

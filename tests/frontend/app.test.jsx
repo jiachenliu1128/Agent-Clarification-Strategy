@@ -1,3 +1,4 @@
+// Exercise participant workflows, reply formatting, and draft-safe chat controls.
 import React from 'react';
 import { describe, it, expect, vi } from 'vitest';
 import { render as rawRender, screen, within, waitFor, fireEvent, act } from '@testing-library/react';
@@ -51,19 +52,22 @@ describe('Scenario briefing and conversation',()=>{
   await screen.findByText(final.text);
   expect(requests(fetch)[1].messages.at(-1).text).toBe('A relaxed trip.');
   expect(screen.getByRole('button',{name:'Continue to reflection'})).toBeEnabled();
-  await userEvent.type(input,'Please revise the second day.{Enter}');
+  await userEvent.type(input,'Please revise the second day.');await click('Send message');
   await screen.findByText('Updated plan.');expect(fetch).toHaveBeenCalledTimes(3);
   expect(requests(fetch)[2].messages.filter(m=>m.role==='assistant').at(-1).finished).toBe(true);
  });
- it('blocks empty messages, preserves Shift+Enter and IME composition, without supplying preset answers',async()=>{
-  const fetch=mockReplies(question);render(<App/>);await start();
+ it('Return and Shift+Return insert newlines without submitting; Send submits the full draft',async()=>{
+  const fetch=mockReplies(question,final);render(<App/>);await start();
   const input=screen.getByRole('textbox',{name:'Your message'});
   expect(screen.getByRole('button',{name:'Send message'})).toBeDisabled();
   await userEvent.type(input,'   ');fireEvent.keyDown(input,{key:'Enter'});expect(fetch).toHaveBeenCalledTimes(1);
-  fireEvent.change(input,{target:{value:'A note'}});
-  fireEvent.keyDown(input,{key:'Enter',shiftKey:true});
+  await userEvent.clear(input);
+  await userEvent.type(input,'First line{Enter}Second line{Shift>}{Enter}{/Shift}Third line');
+  expect(input).toHaveValue('First line\nSecond line\nThird line');
   fireEvent.keyDown(input,{key:'Enter',isComposing:true});expect(fetch).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole('button',{name:'Use an example answer'})).not.toBeInTheDocument();
+  await click('Send message');await screen.findByText(final.text);
+  expect(requests(fetch)[1].messages.at(-1).text).toBe('First line\nSecond line\nThird line');
  });
  it('refuses one batch question with exact context, keeping other questions enabled',async()=>{
   const fetch=mockReplies(question,{text:'That’s fine.',questions:[],finished:false},final);render(<App/>);await start();
@@ -82,6 +86,36 @@ describe('Scenario briefing and conversation',()=>{
   const buttons=screen.getAllByRole('button',{name:'refuse to answer'});
   expect(buttons[0]).toBeDisabled();expect(buttons[1]).toBeEnabled();
   expect(requests(fetch)[1].messages.at(-1).text).toBe('I refuse to answer this question');
+ });
+ // A refusal is a separate event: it must neither submit nor erase a draft.
+ it('keeps a multiline draft after a batch refusal until the participant sends it',async()=>{
+  const fetch=mockReplies(question,{text:'You can answer the remaining questions.',questions:[],finished:false},final);
+  render(<App/>);await start();
+  const input=screen.getByRole('textbox',{name:'Your message'});
+  const draft='I would like 5 days in Paris.\nI enjoy art and cafes.';
+  fireEvent.change(input,{target:{value:draft}});
+  await userEvent.click(screen.getAllByRole('button',{name:'refuse to answer'})[0]);
+  await screen.findByText('You can answer the remaining questions.');
+  expect(input).toHaveValue(draft);
+  expect(requests(fetch)[1].messages.some(m=>m.text===draft)).toBe(false);
+  expect(requests(fetch)[1].messages.at(-1).refusedQuestion).toBe('What is your budget?');
+  await click('Send message');await screen.findByText(final.text);
+  expect(input).toHaveValue('');
+  expect(requests(fetch)[2].messages.filter(m=>m.text===draft)).toHaveLength(1);
+ });
+ it('preserves the draft through a failed refusal request and a successful retry',async()=>{
+  const fetch=vi.fn().mockResolvedValueOnce(response(question))
+   .mockRejectedValueOnce(new Error('Network offline'))
+   .mockResolvedValueOnce(response({text:'Please answer the remaining questions.',questions:[],finished:false}));
+  vi.stubGlobal('fetch',fetch);render(<App/>);await start();
+  const input=screen.getByRole('textbox',{name:'Your message'});
+  fireEvent.change(input,{target:{value:'My unfinished answer'}});
+  await userEvent.click(screen.getAllByRole('button',{name:'refuse to answer'})[0]);
+  expect(await screen.findByRole('alert')).toHaveTextContent('Network offline');
+  expect(input).toHaveValue('My unfinished answer');
+  await click('Retry response');await screen.findByText('Please answer the remaining questions.');
+  expect(input).toHaveValue('My unfinished answer');expect(input).toBeEnabled();
+  expect(requests(fetch)[1]).toEqual(requests(fetch)[2]);
  });
  it.each([['Skip questions','I prefer to skip this question.'],['Proceed with what I shared','Please proceed with the information available.']])('%s sends the control message',async(button,text)=>{
   const fetch=mockReplies(question,final);render(<App/>);await start();await click(button);await screen.findByText(final.text);

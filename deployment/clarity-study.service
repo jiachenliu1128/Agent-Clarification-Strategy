@@ -1,0 +1,31 @@
+# Purpose: keep the Python study backend running independently of SSH sessions.
+# Caddy exposes HTTPS; this service continues listening only on local port 3001.
+[Unit]
+Description=Clarity HCAI study web application
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=exouser
+Group=exouser
+WorkingDirectory=/home/exouser/Agent-Clarification-Strategy
+ExecStart=/home/exouser/Agent-Clarification-Strategy/.venv/bin/python -m backend.server
+Environment=PORT=3001
+Environment=PUBLIC_ORIGIN=https://149.165.147.109.sslip.io
+Environment=ALLOWED_ORIGINS=https://149.165.147.109.sslip.io
+Environment=PYTHONDONTWRITEBYTECODE=1
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=120
+UMask=0077
+
+# The app can read its code/environment and write only study data and private tmp.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/exouser/Agent-Clarification-Strategy/data
+
+[Install]
+WantedBy=multi-user.target

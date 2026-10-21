@@ -52,6 +52,14 @@ class AgentTests(unittest.TestCase):
             self.assertNotIn("1,800", wire[0]["content"])
             self.assertEqual(schema["properties"]["questions"]["maxItems"], 1 if strategy == "sequential" else 6)
 
+    def test_clarification_has_questions_without_repeated_control_reminder(self):
+        # Both adapters receive the same clean text/questions contract.
+        for strategy in ["sequential", "batch"]:
+            reply = ClarificationAgent(FakeProvider(question("Budget?")), strategy).reply(
+                [{"role": "user", "text": "Plan a trip"}])
+            self.assertEqual(reply.text, "")
+            self.assertEqual(reply.questions, ["Budget?"])
+
     def test_sequential_adapts_with_full_history_and_stops_at_six(self):
         provider = FakeProvider(*(question(f"Need {i}?") for i in range(6)), final())
         session = AgentSession(ClarificationAgent(provider, "sequential"))
@@ -128,8 +136,7 @@ class AgentTests(unittest.TestCase):
         provider = FakeProvider({"text": "What is your budget?", "questions": ["1. Budget?", "2) Interests?"], "finished": False})
         response = ClarificationAgent(provider, "batch").reply([{"role": "user", "text": "Hi"}])
         self.assertEqual(response.questions, ["Budget?", "Interests?"])
-        self.assertIn("skip any question", response.text)
-        self.assertIn("revise an answer", response.text)
+        self.assertEqual(response.text, "")
         self.assertNotIn("budget", response.text)
 
     def test_invalid_history_never_calls_provider(self):

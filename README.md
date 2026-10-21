@@ -2,6 +2,8 @@
 
 React/Vite participant interface, Python/FastAPI backend, and **one Python agent** selected with `strategy="sequential"` or `strategy="batch"`. Web and CLI share the implementation and prompts. The backend calls a **gpt-oss-120b inference server** through OpenAI-compatible Chat Completions; it does not call OpenAI's hosted Responses API.
 
+**Public study app:** [https://149.165.147.109.sslip.io](https://149.165.147.109.sslip.io). See [public HTTPS deployment](#make-the-web-app-public-jetstream-https) for setup and management.
+
 ## Setup
 
 Use Python 3.12+ and Node.js 24 LTS (or the versions allowed in `package.json`). Node is needed to build/develop the UI, not to serve an already-built app.
@@ -15,7 +17,7 @@ cp .env.example .env  # only if .env does not already exist
 
 Set `LLM_BASE_URL` to your inference server's `/v1` URL and `LLM_MODEL` to its exact served model identifier. Defaults are `https://llm.jetstream-cloud.org/gpt-oss-120b/v1` and `gpt-oss-120b`, using Jetstream’s managed inference service directly from your VM. No key is needed for direct access from the Jetstream network. `LLM_API_KEY` is optional and belongs to your inference service, not necessarily OpenAI. Existing `OPENAI_API_KEY` / `OPENAI_MODEL` variables are intentionally not used. Secrets stay in ignored `.env`; never use a `VITE_` variable for a key. Environment variables override `.env`.
 
-The CS 562 VM serves the frontend/backend and calls Jetstream’s managed GPU service. No GPU or model download is needed on this VM. Direct inference access is restricted to Jetstream/IU Research Cloud networks; run the CLI over SSH on the VM. A direct call from a laptop may return 401. Nothing here opens public ports or starts a persistent service automatically.
+The CS 562 VM serves the frontend/backend and calls Jetstream’s managed GPU service. No GPU or model download is needed on this VM. Direct inference access is restricted to Jetstream/IU Research Cloud networks; run the CLI over SSH on the VM. A direct call from a laptop may return 401. The setup and development commands do not expose the app publicly; the persistent HTTPS deployment is configured separately below.
 
 Alternatively, after installing Python 3.12+ and a supported Node runtime, run `npm run setup`. It creates or reuses `.venv`, installs `requirements.lock`, installs the locked frontend dependencies, creates an empty `.env` without overwriting existing settings, and builds the UI. Set `PYTHON` if your Python executable has a different name.
 
@@ -54,7 +56,7 @@ npm run dev
 
 Open `http://127.0.0.1:5173`. Vite proxies `/api` to Python on `127.0.0.1:3001`. Separate terminals also work: `npm run dev:server` and `npm run dev:client`.
 
-For a production build:
+For a local production build (the public VM already runs as a background service; use the management commands below instead of starting a second server on port 3001):
 
 ```sh
 npm run build
@@ -63,7 +65,88 @@ npm run build
 
 Open `http://127.0.0.1:3001`. Python serves only built `dist/` files and the API. Build the UI on another computer and copy `dist/` to this VM if Node is unavailable there. Node is unnecessary at runtime. `npm start` is an alias for the Python server. `npm run preview` is static-only without API proxying. Restart after changing `.env` or prompts.
 
-The server binds to loopback. Participant access needs an HTTPS reverse proxy and an exact `ALLOWED_ORIGINS=https://your-study-host` value. Public firewall changes and service installation are separate deployment steps.
+The Python server binds to loopback. Public participants reach it through Caddy, which handles HTTPS as described below.
+
+## Make the web app public (Jetstream HTTPS)
+
+### Current deployment
+
+Share **[https://149.165.147.109.sslip.io](https://149.165.147.109.sslip.io)** with participants. This is already configured on the VM; you do not need to rerun setup, start Python manually, keep SSH open, or use `npm run share`.
+
+```text
+Participant browser → HTTPS :443 → Caddy → Python 127.0.0.1:3001
+                                           ├─ built React files in dist/
+                                           ├─ Jetstream gpt-oss-120b requests
+                                           └─ submitted results in data/study.sqlite
+```
+
+Caddy redirects HTTP to HTTPS and manages certificate renewal. Python and Caddy run as systemd services enabled at boot. Closing an SSH session does not stop them; the VM itself must remain running. The sslip.io hostname resolves to the embedded floating IP, so changing that IP requires updating the hostname and configuration.
+
+Configuration files are kept in this repo:
+
+- [`deployment/Caddyfile`](deployment/Caddyfile): public hostname and reverse proxy.
+- [`deployment/clarity-study.service`](deployment/clarity-study.service): Python startup, allowed public origin, restart policy, and filesystem permissions.
+- [`deployment/README.md`](deployment/README.md): deployment details and configuration update commands.
+
+### First-time setup on a VM
+
+These steps document how to reproduce the deployment. **They are already completed on the current VM.** The configuration files contain this VM's hostname, `exouser` account, and `/home/exouser/Agent-Clarification-Strategy` path. Update those values, including `PUBLIC_ORIGIN`, `ALLOWED_ORIGINS`, and the writable data path, before using them on another machine.
+
+1. Complete the Python setup and frontend build above. The server needs `.venv/`, `requirements.lock`, and the built `dist/` directory. If Node is unavailable on the VM, build on another computer and copy `dist/` to the repo on the VM.
+2. Choose a hostname that resolves to the VM's public IP. Allow inbound TCP **80 and 443** in the Jetstream security group and any host firewall. Keep Python port **3001** private; participants use HTTPS on 443.
+3. Install Caddy using its [official Ubuntu instructions](https://caddyserver.com/docs/install#debian-ubuntu-raspbian):
+
+```sh
+# On the VM: install the official Caddy package and its signing key.
+sudo apt-get install -y curl gnupg
+curl -1sLf https://dl.cloudsmith.io/public/caddy/stable/gpg.key | sudo gpg --batch --yes --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+curl -1sLf https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt | sudo tee /etc/apt/sources.list.d/caddy-stable.list
+sudo chmod 0644 /usr/share/keyrings/caddy-stable-archive-keyring.gpg /etc/apt/sources.list.d/caddy-stable.list
+sudo apt-get update
+sudo apt-get install -y caddy
+```
+
+4. Back up any existing `/etc/caddy/Caddyfile` before replacing it. Stop any manually started study server on port 3001 with Ctrl+C in its terminal. Install the configurations from the repo root:
+
+```sh
+cd /home/exouser/Agent-Clarification-Strategy
+# The service permits database writes in this directory, which must exist.
+mkdir -p data
+sudo install -m 0644 deployment/Caddyfile /etc/caddy/Caddyfile
+sudo install -m 0644 deployment/clarity-study.service /etc/systemd/system/clarity-study.service
+sudo caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+sudo systemd-analyze verify /etc/systemd/system/clarity-study.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now clarity-study caddy
+sudo systemctl reload caddy
+```
+
+5. Confirm both services are active and check HTTPS from a device outside the VM. Caddy may need a short time to obtain its first certificate:
+
+```sh
+sudo systemctl is-active clarity-study caddy
+curl --fail https://149.165.147.109.sslip.io/api/health
+```
+
+The health endpoint confirms the Python app is running; it does not test inference. Open the public page, begin a conversation to check the model connection, and verify a submitted reflection is saved. The current deployment has been checked for valid HTTPS, frontend assets, model responses, and SQLite saving; the synthetic verification record was removed.
+
+### Manage and update the public app
+
+Run these commands after connecting to the VM with SSH:
+
+```sh
+# Check or restart the app without keeping a terminal attached.
+sudo systemctl status clarity-study caddy
+sudo systemctl restart clarity-study
+
+# Inspect service logs when startup, model access, or HTTPS fails.
+sudo journalctl -u clarity-study -n 50 --no-pager
+sudo journalctl -u caddy -n 50 --no-pager
+```
+
+After Python, prompt, or `.env` changes, restart `clarity-study`. After frontend changes, rebuild `dist/` with `npm run build` on a computer with Node and deploy the updated files. No separate Vite server is needed for public access. If you change the hostname or service settings, apply the configuration update commands in [`deployment/README.md`](deployment/README.md).
+
+To stop public access, use `sudo systemctl stop caddy`; resume it with `sudo systemctl start caddy`. To stop Python too, use `sudo systemctl stop clarity-study`. Stopping services does not remove results. Preserve and back up `data/`; SQLite uses WAL mode, so use SQLite backup tooling or back up with the app stopped.
 
 ## Jetstream model service
 
@@ -132,7 +215,7 @@ npm run build
 
 Progress is cached in browser sessionStorage. Submitted rounds are saved to local SQLite before the interface advances and can be exported. Survey answers are not sent to inference. Main’s process-local caps of 2,000 chat calls per UTC day and six concurrent calls are retained in Python; they reset on process restart. Participant authentication and server-owned conversation history are not implemented. Browser-submitted results remain unverified research evidence. Model-request retention depends on the inference service.
 
-The current study uses fixed scenario assignments/order and is not counterbalanced. Main’s simplified interface removes preset profile details and sample answers. Live model quality, prompt adherence, concurrent participant capacity, and public HTTPS access need separate verification against the actual endpoint.
+The current study uses fixed scenario assignments/order and is not counterbalanced. Main’s simplified interface removes preset profile details and sample answers. Live model quality, prompt adherence, and concurrent participant capacity need separate evaluation against the actual endpoint. Public HTTPS access was verified for the deployment above.
 
 ## Collect participant results locally
 
@@ -146,7 +229,9 @@ npm run export
 
 This creates `exports/results-<timestamp>.json`, including partial studies. Four distinct scenarios for a participant mean a completed study. Keep the exported files private.
 
-## Share using ngrok
+## Alternative: temporary sharing using ngrok
+
+This is optional and is not needed for the public HTTPS deployment above. Use it when you want a separate temporary tunnel instead.
 
 Ensure ngrok is installed and authenticated, and old study/ngrok processes are stopped. Jetstream inference works without a token when the Python backend runs on a Jetstream VM. Other endpoints may need LLM_API_KEY. Then run:
 

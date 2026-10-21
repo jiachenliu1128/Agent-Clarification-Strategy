@@ -50,7 +50,7 @@ class ClarificationAgent:
                       and bool(set(asked) - refused) and not finished_before and last.action != "proceed")
         if batch_wait:
             # A per-question refusal is not submission of the whole batch.
-            return Reply(text="You may answer the remaining questions, skip them, or ask me to proceed.",
+            return Reply(text="That question has been skipped. The remaining questions are still available.",
                          questions=[], finished=False)
         # Declined questions still count as asked. Completed sessions can answer
         # follow-ups, but must not start another clarification round.
@@ -79,6 +79,9 @@ Return ONLY a JSON object with text (string), questions (array of strings), and 
 Put ALL clarification questions exclusively in questions, not text. Each item addresses one information need.
 Do not number the question strings; the interface renders their numbers. Do not repeat a question in text.
 text is an introduction, acknowledgment, or recommendation. finished is true for a recommendation or stopping.
+Format recommendations with concise Markdown headings, paragraphs, and lists where useful.
+Use normal JSON newline escapes, never double-escaped literal backslash-n sequences.
+Do not include reminders about skipping, revising answers, or proceeding; the interface provides those controls.
 No questions when finished is true. No extra fields, markdown fences, or reasoning in the JSON.
 There are {remaining} questions left; ask at most {max_questions} in this response.
 When no clarification questions are needed, provide the recommendation with finished: true.
@@ -110,10 +113,9 @@ This turn MUST finish: {str(must_finish).lower()}.
                     or any(q in normalized_asked for q in normalized_new)):
                 raise ValueError("Model violated strategy contract")
             if reply.questions:
-                # Fixed clarification-turn framing prevents the model from asking
-                # the same question a second time in its free-text introduction.
-                reply.text = ("You may skip any question, revise an answer, or ask me to proceed with the information available."
-                              if not asked else "You may skip this question or ask me to proceed.")
+                # Questions already supply the clarification turn's content. An empty
+                # introduction avoids repeating questions or UI control reminders.
+                reply.text = ""
             return reply
         except (ValidationError, ValueError, TypeError):
             raise ProviderError("The model returned an invalid study response. Please retry.") from None

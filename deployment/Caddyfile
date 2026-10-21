@@ -1,0 +1,6 @@
+# Purpose: provide public HTTPS and forward the study UI/API to private Python.
+# This DNS hostname resolves to the VM's floating IP. Caddy manages TLS renewal.
+149.165.147.109.sslip.io {
+	encode gzip
+	reverse_proxy 127.0.0.1:3001
+}

@@ -1,4 +1,4 @@
-# Purpose: store the original system prompts for both clarification strategies.
+# Purpose: store the system prompts for both clarification strategies.
 # backend/config.py validates this data; backend/agent.py selects one prompt per agent.
 # YAML block strings (|-) preserve readable multiline prompt text without a final newline.
 # max_questions is currently fixed at six and is also enforced by Python validation.
@@ -19,7 +19,7 @@ strategies:
       - Ask no more than SIX clarification questions in total, including follow-up questions.
       - Stop asking questions when you have enough information to provide a useful response. If the initial request is already sufficient, respond directly.
       
-      When you first ask for clarification, briefly tell the user that they may skip any question, revise an answer, or ask you to proceed with the available information. Do not pressure them to answer or explain why they skipped a question. Request only information relevant to the task.
+      Do not pressure them to answer or explain why they skipped a question. Request only information relevant to the task.
       
       If the user asks you to proceed, provide your response using the available information. If they ask to stop, stop the interaction.
       
@@ -40,7 +40,7 @@ strategies:
       - If the initial request is already sufficient, respond directly without asking questions.
       - After the user responds to the question list, provide your final response. Do not ask additional clarification questions, even if some answers are missing or unclear. Use explicit assumptions or acknowledge limitations where necessary.
       
-      When you first ask for clarification, briefly tell the user that they may skip any question, revise an answer, or ask you to proceed with the available information. Do not pressure them to answer or explain why they skipped a question. Request only information relevant to the task.
+      Do not pressure them to answer or explain why they skipped a question. Request only information relevant to the task.
       
       If the user asks you to proceed, provide your response using the available information. If they ask to stop, stop the interaction.
       

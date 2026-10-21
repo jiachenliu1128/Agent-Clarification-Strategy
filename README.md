@@ -117,7 +117,7 @@ npm run share
 如需固定网址，将**自己账号中分配的域名**填入 `.env`；不要使用别人的密钥或域名：
 
 ```dotenv
-NGROK_URL=https://YOUR-ASSIGNED-DOMAIN.ngrok-free.app
+NGROK_URL=https://hurdle-plentiful-sample.ngrok-free.dev
 ```
 
 域名以 ngrok 账号后台实际显示为准，不能自行猜测；如果域名被拒绝，启动会报错，不会悄悄切换地址。未设置 `NGROK_URL` 时使用 ngrok 默认网址。固定网址也不意味着本机服务关闭后网页仍可访问。
@@ -125,6 +125,28 @@ NGROK_URL=https://YOUR-ASSIGNED-DOMAIN.ngrok-free.app
 `npm run share` 会检查端口、构建前端、启动 ngrok、取得 HTTPS 地址，并用正确的 `PUBLIC_ORIGIN` 启动本地 Node 服务；网页和 API 共用 3002 端口（可通过 `SHARE_PORT` 修改）。无需同时运行 `npm run dev`。终端会在服务就绪后显示链接；该就绪检查不调用模型。收集期间请保持电脑、终端和网络在线并防止休眠；按一次 **Ctrl+C** 停止。修改代码或 `.env` 后重新启动；网址变化时需重新发给参与者。ngrok 的本地请求检查已关闭，浏览器仍可能显示 ngrok 的访问提示页。
 
 这是公开试用链接：知道网址的人可能提交虚构数据或消耗 API 额度。进程内限制为每天 UTC 时间最多 2,000 次聊天请求和最多 6 个并发请求；重启会重置计数，不能替代模型账户限额或参与者身份验证。
+
+### CS562 虚拟机上的固定地址服务
+
+`deploy/cs598-study.service` 在 VM 的 `127.0.0.1:3003` 运行后端，`deploy/cs598-ngrok.service` 将本组账号的 `https://hurdle-plentiful-sample.ngrok-free.dev` 转发到该端口。两份服务文件使用这台 VM 当前的绝对路径；如果移动项目或再次更换域名，需要修改后重新复制到 VM，并执行 `systemctl --user daemon-reload`。`dist/` 需在更新前端后重新构建。服务仍使用项目 `.env` 中的 Jetstream 配置，以及项目 `data/` 下的 SQLite 数据库。
+
+将服务文件复制到 `~/.config/systemd/user/` 后执行 `systemctl --user daemon-reload`。管理员执行 `sudo loginctl enable-linger exouser` 后，`systemctl --user enable --now cs598-study.service` 可使后端在 VM 重启后自动启动。持有该域名的组员可在 VM 终端输入下列命令配置 token，输入时不会显示字符，也不会把 token 本身写入 shell 历史：
+
+```sh
+read -rsp 'ngrok authtoken: ' NGROK_TOKEN; echo
+/home/exouser/cs598/.tools/ngrok config add-authtoken "$NGROK_TOKEN"
+unset NGROK_TOKEN
+```
+
+确认 `curl http://127.0.0.1:3003/api/health` 显示 `configured: true` 后，执行：
+
+```sh
+systemctl --user enable --now cs598-ngrok.service
+systemctl --user status cs598-study.service cs598-ngrok.service --no-pager
+curl https://hurdle-plentiful-sample.ngrok-free.dev/api/health
+```
+
+外部检查还应确认模型为 `gpt-oss-120b`，再打开网页走一遍虚构的测试对话。不要把 authtoken 写入仓库、服务文件或聊天。当前的 Cloudflare 临时链接可在切换完成前继续使用；固定域名只有在 VM、Node 服务和 ngrok 服务均运行时才可访问。
 
 ## 范围与隐私
 

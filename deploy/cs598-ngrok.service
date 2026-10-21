@@ -1,0 +1,14 @@
+[Unit]
+Description=CS 598 fixed-address ngrok tunnel
+Wants=network-online.target
+After=network-online.target cs598-study.service
+Requires=cs598-study.service
+
+[Service]
+Type=simple
+ExecStart=/home/exouser/cs598/.tools/ngrok http http://127.0.0.1:3003 --url https://hurdle-plentiful-sample.ngrok-free.dev --inspect=false
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

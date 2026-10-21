@@ -96,7 +96,10 @@ test('all four scenarios and nonstandard actions are stored with their study bra
   paris:['opening','refuse'],tokyo:['opening','skip'],retirement:['opening','proceed'],chicago:['opening','answer','followup'],
  };
  for(const [scenarioId,kinds] of Object.entries(actions)){
-  const messages=kinds.map((action,i)=>({role:'user',text:action,action,...(action==='refuse'?{refusedQuestion:'What is your budget?'}:{}),...(i?{}:{auto:true})}));
+  const messages=kinds.flatMap((action,i)=>[
+   ...(action==='refuse'?[{role:'assistant',text:'Please answer.',questions:['What is your budget?'],finished:false}]:[]),
+   {role:'user',text:action,action,...(action==='refuse'?{refusedQuestion:'What is your budget?'}:{}),...(i?{}:{auto:true})},
+  ]);
   const body={sessionId,scenarioId,messages};
   const reply=await post(body);
   assert.equal(reply.status,200);
@@ -106,7 +109,7 @@ test('all four scenarios and nonstandard actions are stored with their study bra
   const row=store.db.prepare('SELECT strategy, messages_json, end_reason FROM conversations WHERE session_id=? AND scenario_id=?').get(sessionId,scenarioId);
   assert.equal(row.strategy,['paris','retirement'].includes(scenarioId)?'batch':'sequential');
   assert.deepEqual(JSON.parse(row.messages_json).filter(m=>m.role==='user').map(m=>m.action),kinds);
-  assert.equal(JSON.parse(row.messages_json).length,kinds.length+1);
+  assert.equal(JSON.parse(row.messages_json).length,messages.length+1);
   assert.equal(row.end_reason,endReason);
  }
  assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM conversations').get().n,4);
@@ -169,24 +172,65 @@ test('Jetstream sends the same study contract through chat completions', async t
 });
 
 test('refusals preserve the exact question and batch never asks another list', async t => {
- let captured;
- const post=await serve(t,{client:{responses:{create:async body=>{captured=body;return result({text:'You can answer the remaining questions.',questions:[],finished:false});}}}});
- const response=await post({scenarioId:'paris',messages:[...payload.messages,{role:'assistant',text:'A few questions.',questions:['Budget?','Interests?']},{role:'user',text:'I refuse to answer this question',refusedQuestion:'Budget?'}]});
+ let calls=0;
+ const store=openStudyStore(':memory:');t.after(()=>store.close());
+ const post=await serve(t,{studyStore:store,client:{responses:{create:async()=>{calls++;return result({text:'A plan with stated limits.',questions:[],finished:true});}}}});
+ const questions=Array.from({length:6},(_,i)=>`Question ${i+1}?`);
+ const opening=[...payload.messages,{role:'assistant',text:'A few questions.',questions,finished:false}];
+ const response=await post({sessionId,scenarioId:'paris',messages:[...opening,{role:'user',text:'I refuse to answer this question',action:'refuse',refusedQuestion:questions[0]}]});
  assert.equal(response.status,200);
- assert.equal(captured.input.at(-1).content,'Regarding question: Budget?\nI refuse to answer this question');
- assert.equal(captured.text.format.schema.properties.questions.maxItems,0);
+ assert.deepEqual(response.body.questions,[]);
+ assert.equal(response.body.finished,false);
+ assert.equal(calls,0);
+ assert.equal(JSON.parse(store.db.prepare('SELECT messages_json FROM conversations WHERE session_id=? AND scenario_id=?').get(sessionId,'paris').messages_json).at(-1).text,response.body.text);
+ const rest=questions.slice(1).map(question=>({role:'user',text:'I refuse to answer this question',action:'refuse',refusedQuestion:question}));
+ const final=await post({sessionId,scenarioId:'paris',messages:[...opening,{role:'user',text:'I refuse to answer this question',action:'refuse',refusedQuestion:questions[0]},{role:'assistant',...response.body},...rest]});
+ assert.equal(final.status,200);
+ assert.equal(final.body.finished,true);
+ assert.equal(calls,1);
 });
 
 test('six-question budget is enforced and malformed/provider failures are safe', async t => {
  let captured;
  const post=await serve(t,{client:{responses:{create:async body=>{captured=body;return result({text:'Plan',questions:['Seventh?'],finished:false});}}}});
- const messages=[...payload.messages,{role:'assistant',text:'Questions',questions:Array(6).fill('A question?')},{role:'user',text:'Proceed'}];
+ const messages=[...payload.messages];
+ for(let i=1;i<=6;i++)messages.push({role:'assistant',text:'Question',questions:[`Question ${i}?`],finished:false},{role:'user',text:`Answer ${i}`,action:'answer'});
  assert.equal((await post({scenarioId:'tokyo',messages})).status,502);
  assert.equal(captured.text.format.schema.properties.questions.maxItems,0);
  const errorPost=await serve(t,{client:{responses:{create:async()=>{throw Object.assign(new Error('secret-key-do-not-expose'),{status:401});}}}});
  const response=await errorPost(payload);
  assert.equal(response.status,502);
  assert.ok(!JSON.stringify(response).includes('secret-key'));
+});
+
+test('invalid clarification history is rejected before the model is called', async t => {
+ let calls=0;
+ const post=await serve(t,{client:{responses:{create:async()=>{calls++;return result({text:'Plan.',questions:[],finished:true});}}}});
+ const user={role:'user',text:'Continue.',action:'answer'};
+ const invalid=[
+  {scenarioId:'tokyo',messages:[...payload.messages,{role:'assistant',text:'Questions',questions:['Budget?','Duration?']},user]},
+  {scenarioId:'paris',messages:[...payload.messages,{role:'assistant',text:'Questions',questions:['Budget?']},user,{role:'assistant',text:'More',questions:['Duration?']},user]},
+  {scenarioId:'paris',messages:[...payload.messages,{role:'assistant',text:'Questions',questions:['Budget?',' Budget ? ']},user]},
+  {scenarioId:'paris',messages:[...payload.messages,{role:'user',text:'Refuse',action:'refuse',refusedQuestion:'Unknown?'}]},
+  {scenarioId:'paris',messages:[...payload.messages,{role:'assistant',text:'Questions',questions:Array.from({length:6},(_,i)=>`Question ${i}?`)},user,{role:'assistant',text:'More',questions:['Seventh?']},user]},
+ ];
+ for(const body of invalid)assert.equal((await post(body)).status,400);
+ assert.equal(calls,0);
+});
+
+test('new textual repeats and unfinished final turns are rejected', async t => {
+ const replies=[
+  {text:'Please answer.',questions:[' 1. BUDGET ? '],finished:false},
+  {text:'Please answer.',questions:['Budget?',' budget ?'],finished:false},
+  {text:'I will continue.',questions:[],finished:false},
+  {text:'Another question.',questions:['Duration?'],finished:false},
+ ];
+ const post=await serve(t,{client:{responses:{create:async()=>result(replies.shift())}}});
+ const prior=[...payload.messages,{role:'assistant',text:'Questions',questions:['Budget?'],finished:false},{role:'user',text:'Please answer.',action:'answer'}];
+ assert.equal((await post({scenarioId:'tokyo',messages:prior})).status,502);
+ assert.equal((await post(payload)).status,502);
+ assert.equal((await post(payload)).status,502);
+ assert.equal((await post({scenarioId:'tokyo',messages:[...prior.slice(0,-1),{role:'user',text:'Please proceed.',action:'proceed'}]})).status,502);
 });
 
 test('rejects malformed message fields before calling OpenAI', async t => {

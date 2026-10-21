@@ -1,6 +1,7 @@
 import express from 'express';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { analyzeConversation, validateAgentReply } from './clarification.js';
 
 const prompts = Object.fromEntries(['Batch', 'Sequential'].map(name => [name.toLowerCase(), readFileSync(new URL(`../System_Prompts/${name}.md`, import.meta.url), 'utf8')]));
 // Deliberately exclude participant profile answers: agents must elicit them.
@@ -71,8 +72,11 @@ export function createApp({ client, model = 'gpt-4.1-mini', provider = 'openai',
     next();
   });
   app.post('/api/chat', async (req, res) => {
-    let context;
-    try { context = validate(req.body); } catch (error) { return res.status(400).json({ error: error.message }); }
+    let context, policy;
+    try {
+      context = validate(req.body);
+      policy = analyzeConversation(req.body.messages, context.strategy);
+    } catch (error) { return res.status(400).json({ error: error.message }); }
     if (studyStore && !validSessionId(req.body.sessionId)) return res.status(400).json({ error: 'Invalid session ID.' });
     if (!client) return res.status(503).json({ error: 'Configure an AI provider in the project .env file and restart the backend.' });
     const { messages } = req.body;
@@ -81,13 +85,18 @@ export function createApp({ client, model = 'gpt-4.1-mini', provider = 'openai',
       if (req.body.retry) studyStore?.recordRetry(req.body.sessionId, req.body.scenarioId);
     }
     catch { return res.status(500).json({ error: 'Could not save the conversation. Please retry.' }); }
-    const asked = messages.filter(m => m.role === 'assistant').reduce((n, m) => n + (m.questions?.length || 0), 0);
-    const remaining = Math.max(0, 6 - asked);
-    const maxQuestions = context.strategy === 'batch' ? (asked ? 0 : remaining) : Math.min(1, remaining);
+    const { remaining, maxQuestions } = policy;
+    if (policy.batchRefusalPending) {
+      const reply = { text: 'That question has been skipped. You may answer the remaining questions or proceed with the information available.', questions: [], finished: false };
+      try { studyStore?.saveConversation(req.body.sessionId, req.body.scenarioId, context.strategy, [...messages, { role: 'assistant', ...reply }]); }
+      catch { return res.status(500).json({ error: 'Could not save the assistant reply. Please retry.' }); }
+      return res.json(reply);
+    }
     const instructions = `${prompts[context.strategy]}\n\nScenario: ${context.description}
 This is a fictional research role-play. Only use participant details actually disclosed in the conversation. No budget, duration, preferences, experience, or financial circumstances are predetermined. Ask for relevant missing details according to the clarification strategy; never present undisclosed details as user facts. Financial content is educational, not professional financial advice. Do not invent current prices, rates, or verified market data.
 Return JSON matching the schema. Put all clarification questions exclusively in questions, not in text. text contains a brief introduction, acknowledgment, or recommendation. Write text as plain text with real line breaks, not Markdown or literal backslash-n sequences. finished is true when providing a recommendation or honoring a request to stop; otherwise false. No questions when finished is true.
 You have ${remaining} questions left, and may ask at most ${maxQuestions} in this response. Never repeat a declined question.
+${policy.mustFinish ? 'This response must be final: set finished to true and return no questions.' : 'If you are still clarifying, return at least one question.'}
 UI refusal events include the exact declined question. For batch, a refusal of ONE question is not submission of all answers: acknowledge it, return questions: [], finished: false, and let the user answer the remaining questions. If every batch question has been refused, or the user asks to proceed, provide a recommendation with stated limitations and finished: true. Do not introduce new batch questions. For sequential, skip the declined information and ask the next relevant question within budget, or finish if enough information is available.
 If the user requests proceeding or stopping, return no questions. Continue to support follow-up messages after a recommendation without restarting clarification.`;
     try {
@@ -120,7 +129,7 @@ If the user requests proceeding or stopping, return no questions. Continue to su
       const reply = JSON.parse(outputText);
       if (typeof reply.text === 'string') reply.text = reply.text.replace(/\\n/g, '\n').replace(/\*\*([^*]+)\*\*/g, '$1');
       if (Array.isArray(reply.questions)) reply.questions = reply.questions.map(q => typeof q === 'string' ? q.replace(/^\s*\d+[.)]\s*/, '').trim() : q);
-      if (typeof reply.text !== 'string' || typeof reply.finished !== 'boolean' || !Array.isArray(reply.questions) || reply.questions.length > maxQuestions || !reply.questions.every(q => validString(q, 2000) && q.trim()) || (reply.finished && reply.questions.length) || (!reply.text.trim() && !reply.questions.length)) throw new Error('Invalid model output');
+      validateAgentReply(reply, policy);
       try { studyStore?.saveConversation(req.body.sessionId, req.body.scenarioId, context.strategy, [...messages, { role: 'assistant', text: reply.text, questions: reply.questions, finished: reply.finished }]); }
       catch { return res.status(500).json({ error: 'Could not save the assistant reply. Please retry.' }); }
       res.json(reply);

@@ -18,6 +18,10 @@ async function serve(t, options) {
     const r = await fetch(`${url}/api/chat`, {method:'POST',headers:{'Content-Type':'application/json',...headers},body:typeof body==='string'?body:JSON.stringify(body)});
     return {status:r.status, body:await r.json()};
   };
+  post.stream = async body => {
+    const r = await fetch(`${url}/api/chat/stream`, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    return {status:r.status, events:(await r.text()).trim().split('\n').map(line=>JSON.parse(line))};
+  };
   post.reflection = async body => {
     const r = await fetch(`${url}/api/reflection`, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     return {status:r.status, body:await r.json()};
@@ -163,12 +167,49 @@ test('Jetstream sends the same study contract through chat completions', async t
  });
  const response=await post(payload);
  assert.equal(response.status,200);
- assert.deepEqual(response.body,{text:'I can help.\nPlease answer:',questions:['How many days?'],finished:false});
+ assert.deepEqual(response.body,{text:'I can help.\n**Please answer:**',questions:['How many days?'],finished:false});
  assert.equal(call.model,'gpt-oss-120b');
  assert.match(call.messages[0].content,/Use Batch Clarification/);
  assert.deepEqual(call.messages.slice(1),[{role:'user',content:'Help plan a trip.'}]);
  assert.equal(call.response_format.type,'json_schema');
  assert.equal(call.response_format.json_schema.schema.properties.questions.maxItems,6);
+});
+
+test('streamed Jetstream text arrives before the validated reply and only the final reply is saved', async t => {
+ const store=openStudyStore(':memory:');t.after(()=>store.close());
+ const reply={text:'A plan with a new\nline.',questions:[],finished:true};
+ const raw=JSON.stringify(reply);
+ let call;
+ const client={chat:{completions:{create:async body=>{
+  call=body;
+  return (async function*(){
+   for(const part of [raw.slice(0,14),raw.slice(14,25),raw.slice(25)])yield {choices:[{delta:{content:part},finish_reason:null}]};
+   yield {choices:[{delta:{},finish_reason:'stop'}]};
+  })();
+ }}}};
+ const post=await serve(t,{studyStore:store,client,provider:'jetstream',reasoningEffort:'low'});
+ const response=await post.stream({...payload,sessionId});
+ assert.equal(response.status,200);
+ assert.equal(call.stream,true);
+ assert.equal(call.reasoning_effort,'low');
+ assert.equal(response.events[0].type,'start');
+ assert.equal(response.events.at(-1).type,'done');
+ assert.equal(response.events.filter(event=>event.type==='delta').map(event=>event.text).join(''),reply.text);
+ assert.deepEqual(response.events.at(-1).reply,reply);
+ const row=store.db.prepare('SELECT messages_json FROM conversations WHERE session_id=? AND scenario_id=?').get(sessionId,'paris');
+ assert.deepEqual(JSON.parse(row.messages_json).at(-1),{role:'assistant',...reply});
+});
+
+test('broken streamed output sends a retryable error and never saves an assistant turn', async t => {
+ const store=openStudyStore(':memory:');t.after(()=>store.close());
+ const client={chat:{completions:{create:async()=> (async function*(){yield {choices:[{delta:{content:'{"text":"Partial'},finish_reason:'length'}]};})()}}};
+ const post=await serve(t,{studyStore:store,client,provider:'jetstream'});
+ const response=await post.stream({...payload,sessionId});
+ assert.equal(response.events.at(-1).type,'error');
+ assert.equal(response.events.some(event=>event.type==='done'),false);
+ const row=store.db.prepare('SELECT messages_json,error_count FROM conversations WHERE session_id=? AND scenario_id=?').get(sessionId,'paris');
+ assert.equal(JSON.parse(row.messages_json).length,1);
+ assert.equal(row.error_count,1);
 });
 
 test('refusals preserve the exact question and batch never asks another list', async t => {

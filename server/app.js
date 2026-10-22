@@ -2,6 +2,7 @@ import express from 'express';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { analyzeConversation, validateAgentReply } from './clarification.js';
+import { streamedText } from './streamed-text.js';
 
 const prompts = Object.fromEntries(['Batch', 'Sequential'].map(name => [name.toLowerCase(), readFileSync(new URL(`../System_Prompts/${name}.md`, import.meta.url), 'utf8')]));
 // Deliberately exclude participant profile answers: agents must elicit them.
@@ -35,7 +36,7 @@ export function validate(body) {
   return contexts[body.scenarioId];
 }
 
-export function createApp({ client, model = 'gpt-4.1-mini', provider = 'openai', store = null, studyStore = null, publicOrigin, dailyChatLimit = 2000 } = {}) {
+export function createApp({ client, model = 'gpt-4.1-mini', provider = 'openai', reasoningEffort, store = null, studyStore = null, publicOrigin, dailyChatLimit = 2000 } = {}) {
   const app = express();
   app.disable('x-powered-by');
   app.use('/api', (req, res, next) => {
@@ -63,15 +64,19 @@ export function createApp({ client, model = 'gpt-4.1-mini', provider = 'openai',
     }catch(error){return res.status(400).json({error:error.message});}
   });
   let day='', dailyCalls=0, activeCalls=0;
-  app.use('/api/chat',(req,res,next)=>{
+  app.use(['/api/chat', '/api/chat/stream'],(req,res,next)=>{
     const today=new Date().toISOString().slice(0,10);
     if(day!==today){day=today;dailyCalls=0;}
     if(activeCalls>=6||dailyCalls>=dailyChatLimit)return res.status(429).json({error:'Study capacity reached. Please try again later.'});
     dailyCalls++;activeCalls++;
-    res.once('finish',()=>{activeCalls--;});
+    res.once('close',()=>{activeCalls--;});
     next();
   });
-  app.post('/api/chat', async (req, res) => {
+  async function handleChat(req, res, streaming = false) {
+    const abortController = new AbortController();
+    let heartbeat;
+    res.once('close', () => { if (!res.writableEnded) abortController.abort(); });
+    res.once('close', () => clearInterval(heartbeat));
     let context, policy;
     try {
       context = validate(req.body);
@@ -89,7 +94,19 @@ export function createApp({ client, model = 'gpt-4.1-mini', provider = 'openai',
     if (policy.batchRefusalPending) {
       const reply = { text: 'That question has been skipped. You may answer the remaining questions or proceed with the information available.', questions: [], finished: false };
       try { studyStore?.saveConversation(req.body.sessionId, req.body.scenarioId, context.strategy, [...messages, { role: 'assistant', ...reply }]); }
-      catch { return res.status(500).json({ error: 'Could not save the assistant reply. Please retry.' }); }
+      catch {
+        const error = 'Could not save the assistant reply. Please retry.';
+        if (streaming) {
+          res.write(`${JSON.stringify({ type: 'error', error })}\n`);
+          return res.end();
+        }
+        return res.status(500).json({ error });
+      }
+      if (streaming) {
+        res.set('Content-Type', 'application/x-ndjson; charset=utf-8');
+        res.write(`${JSON.stringify({ type: 'done', reply })}\n`);
+        return res.end();
+      }
       return res.json(reply);
     }
     const instructions = `${prompts[context.strategy]}\n\nScenario: ${context.description}
@@ -107,40 +124,102 @@ If the user requests proceeding or stopping, return no questions. Continue to su
           required: ['text', 'questions', 'finished'],
         };
       let outputText;
+      if (streaming) {
+        res.set({ 'Content-Type': 'application/x-ndjson; charset=utf-8', 'X-Accel-Buffering': 'no' });
+        res.flushHeaders();
+        res.write(`${JSON.stringify({ type: 'start' })}\n`);
+        const waitingSince = Date.now();
+        heartbeat = setInterval(() => {
+          if (!res.destroyed) res.write(`${JSON.stringify({ type: 'waiting', seconds: Math.floor((Date.now() - waitingSince) / 1000) })}\n`);
+        }, 5000);
+      }
       if (provider === 'jetstream') {
         const completion = await client.chat.completions.create({
           model,
           messages: [{ role: 'system', content: instructions }, ...input],
           max_tokens: 2200,
           response_format: { type: 'json_schema', json_schema: { name: 'study_reply', strict: true, schema } },
-        });
-        if (completion.choices?.[0]?.finish_reason !== 'stop') throw new Error('Incomplete model output');
-        outputText = completion.choices[0].message?.content;
+          ...(reasoningEffort ? { reasoning_effort: reasoningEffort } : {}),
+          ...(streaming ? { stream: true } : {}),
+        }, { signal: abortController.signal });
+        if (streaming) {
+          outputText = '';
+          let shown = '';
+          let finishReason;
+          for await (const chunk of completion) {
+            outputText += chunk.choices?.[0]?.delta?.content || '';
+            if (chunk.choices?.[0]?.finish_reason) finishReason = chunk.choices[0].finish_reason;
+            const visible = streamedText(outputText);
+            if (visible.length > shown.length) {
+              res.write(`${JSON.stringify({ type: 'delta', text: visible.slice(shown.length) })}\n`);
+              shown = visible;
+            }
+          }
+          if (finishReason !== 'stop') throw new Error('Incomplete model output');
+        } else {
+          if (completion.choices?.[0]?.finish_reason !== 'stop') throw new Error('Incomplete model output');
+          outputText = completion.choices[0].message?.content;
+        }
       } else {
         const response = await client.responses.create({
           model, store: false, instructions, max_output_tokens: 2200,
           input,
           text: { format: { type: 'json_schema', name: 'study_reply', strict: true, schema } },
-        });
-        if (response.status !== 'completed') throw new Error('Incomplete model output');
-        outputText = response.output_text;
+          ...(streaming ? { stream: true } : {}),
+        }, { signal: abortController.signal });
+        if (streaming) {
+          outputText = '';
+          let shown = '';
+          let completed = false;
+          for await (const event of response) {
+            if (event.type === 'response.output_text.delta') {
+              outputText += event.delta || '';
+              const visible = streamedText(outputText);
+              if (visible.length > shown.length) {
+                res.write(`${JSON.stringify({ type: 'delta', text: visible.slice(shown.length) })}\n`);
+                shown = visible;
+              }
+            }
+            if (event.type === 'response.completed') completed = true;
+          }
+          if (!completed) throw new Error('Incomplete model output');
+        } else {
+          if (response.status !== 'completed') throw new Error('Incomplete model output');
+          outputText = response.output_text;
+        }
       }
       if (!outputText) throw new Error('Incomplete model output');
       const reply = JSON.parse(outputText);
-      if (typeof reply.text === 'string') reply.text = reply.text.replace(/\\n/g, '\n').replace(/\*\*([^*]+)\*\*/g, '$1');
+      if (typeof reply.text === 'string') reply.text = reply.text.replace(/\\n/g, '\n');
       if (Array.isArray(reply.questions)) reply.questions = reply.questions.map(q => typeof q === 'string' ? q.replace(/^\s*\d+[.)]\s*/, '').trim() : q);
       validateAgentReply(reply, policy);
       try { studyStore?.saveConversation(req.body.sessionId, req.body.scenarioId, context.strategy, [...messages, { role: 'assistant', text: reply.text, questions: reply.questions, finished: reply.finished }]); }
-      catch { return res.status(500).json({ error: 'Could not save the assistant reply. Please retry.' }); }
-      res.json(reply);
+      catch {
+        const error = 'Could not save the assistant reply. Please retry.';
+        if (streaming) {
+          res.write(`${JSON.stringify({ type: 'error', error })}\n`);
+          return res.end();
+        }
+        return res.status(500).json({ error });
+      }
+      if (streaming) {
+        res.write(`${JSON.stringify({ type: 'done', reply })}\n`);
+        res.end();
+      } else res.json(reply);
     } catch (error) {
       // Never return or log SDK error bodies, request headers, keys, or transcripts.
       const status = error.status === 429 ? 429 : error.status === 401 ? 502 : error.name === 'APIConnectionTimeoutError' ? 504 : 502;
       try { studyStore?.recordError(req.body.sessionId, req.body.scenarioId, status); } catch {}
       const message = status === 429 ? `${provider === 'jetstream' ? 'Jetstream' : 'OpenAI'} rate or quota limit reached. Try again later.` : error.status === 401 ? provider === 'jetstream' ? 'Jetstream denied access. Confirm this VM can use the inference service.' : 'OpenAI rejected the API key. Check .env and restart the backend.' : status === 504 ? 'The assistant timed out. Please retry.' : 'The assistant could not respond. Check the backend connection and model configuration, then retry.';
-      res.status(status).json({ error: message });
+      if (res.destroyed) return;
+      if (res.headersSent) {
+        res.write(`${JSON.stringify({ type: 'error', error: message })}\n`);
+        res.end();
+      } else res.status(status).json({ error: message });
     }
-  });
+  }
+  app.post('/api/chat', (req, res) => handleChat(req, res));
+  app.post('/api/chat/stream', (req, res) => handleChat(req, res, true));
   app.post('/api/end', (req, res) => {
     if (!studyStore) return res.status(503).json({ error: 'Study database is unavailable.' });
     let context;

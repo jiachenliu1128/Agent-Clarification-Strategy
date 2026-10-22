@@ -18,6 +18,7 @@ npm run setup
 ```dotenv
 JETSTREAM_MODEL=gpt-oss-120b
 JETSTREAM_BASE_URL=https://llm.jetstream-cloud.org/gpt-oss-120b/v1/
+JETSTREAM_REASONING_EFFORT=low
 # 可选；逐轮聊天数据库默认在 data/clarity.sqlite
 DATABASE_PATH=data/clarity.sqlite
 PORT=3001
@@ -54,13 +55,14 @@ Agent 只收到场景主题和对话中披露的信息。后端读取 `System_Pr
 
 - `GET /api/health`：返回服务状态、是否配置模型凭据及模型名称，不返回密钥。
 - `POST /api/chat`：提交 `{ sessionId, scenarioId, messages, retry? }`，返回 `{ text, questions, finished }`；保存提交的完整对话和模型回复。重试时传 `retry: true`。
+- `POST /api/chat/stream`：提交相同请求，按行返回 JSON 事件：`start`、每五秒一次的 `waiting`、多段 `delta`（仅回复正文）、`done`（完整且已校验的回复）或 `error`。网页在模型尚未发送正文时显示等待秒数，随后逐段显示正文；问题列表会在完整回复通过校验后显示。部分文字只在当前页面临时显示，只有完整回复才保存为 assistant 消息。若传输中断，点击 **Retry response**，不会重复添加用户消息。
 - `POST /api/end`：提交 `{ sessionId, scenarioId, messages, endReason }`，返回 `{ saved: true }`；立即保存完整对话及 `completed`（完成）或 `early_end`（提前结束），无需等待反馈提交。
 - `POST /api/reflection`：提交 `{ sessionId, scenarioId, messages, ratings, comment, endReason? }`，返回 `{ saved: true }`；保存完整对话、六项 1–5 分评分和可选评论。
 - `POST /api/results`：提交 `{ participantId, result }`；保存供研究者导出的最终场景结果。重复提交完全相同的结果是幂等操作；同一参与者同一场景若提交不同结果，返回 409，不覆盖旧数据。
 
 每条消息包含 `role`（`user` 或 `assistant`）和 `text`。助手消息可包含 `questions`、`finished`；用户消息可包含 `refusedQuestion` 和 `action`。支持的操作标记为 `opening`、`answer`、`refuse`、`skip`、`proceed`、`followup`。
 
-配置 Jetstream 两个变量时，后端调用 OpenAI 兼容 Chat Completions 接口；否则在配置 `OPENAI_API_KEY` 时使用 OpenAI Responses API（`store: false`）。两种方式都要求模型支持相应接口和结构化 JSON 输出。SDK 上游超时为 45 秒，且不自动重试。配置地址或密钥不代表必然有访问权限或可用额度。
+配置 Jetstream 两个变量时，后端调用 OpenAI 兼容 Chat Completions 接口；否则在配置 `OPENAI_API_KEY` 时使用 OpenAI Responses API（`store: false`）。Jetstream 可选 `JETSTREAM_REASONING_EFFORT=low|medium|high`；不设时由服务端默认使用 medium。low 通常减少推理量，但可能影响回复质量；研究期间变更此值应记录日期，以便分析实验结果。两种提供方都要求模型支持相应接口和结构化 JSON 输出。SDK 上游超时为 120 秒，且不自动重试；`waiting` 只表明连接仍在，不能让模型在开始生成正文前提供真实回复内容。配置地址或密钥不代表必然有访问权限或可用额度。
 
 ## 数据保存与导出
 
@@ -128,7 +130,9 @@ NGROK_URL=https://hurdle-plentiful-sample.ngrok-free.dev
 
 ### CS562 虚拟机上的固定地址服务
 
-`deploy/cs598-study.service` 在 VM 的 `127.0.0.1:3003` 运行后端，`deploy/cs598-ngrok.service` 将本组账号的 `https://hurdle-plentiful-sample.ngrok-free.dev` 转发到该端口。两份服务文件使用这台 VM 当前的绝对路径；如果移动项目或再次更换域名，需要修改后重新复制到 VM，并执行 `systemctl --user daemon-reload`。`dist/` 需在更新前端后重新构建。服务仍使用项目 `.env` 中的 Jetstream 配置，以及项目 `data/` 下的 SQLite 数据库。
+`deploy/cs598-study.service` 在 VM 的 `127.0.0.1:3003` 运行后端，`deploy/cs598-ngrok.service` 将本组账号的 `https://hurdle-plentiful-sample.ngrok-free.dev` 转发到该端口。服务模板为演示设置 `JETSTREAM_REASONING_EFFORT=low`；该环境变量会优先于 `.env` 中的同名项。两份服务文件使用这台 VM 当前的绝对路径；如果移动项目或再次更换域名，需要修改后重新复制到 VM，并执行 `systemctl --user daemon-reload`。`dist/` 需在更新前端后重新构建。服务仍使用项目 `.env` 中的 Jetstream 地址和模型，以及项目 `data/` 下的 SQLite 数据库。
+
+研究配置记录：CS562 演示服务于 **2026-10-21 20:15:33 UTC** 开始使用 low 推理强度及等待心跳。比较参与者结果时，请区分此次部署之前与之后的会话。
 
 将服务文件复制到 `~/.config/systemd/user/` 后执行 `systemctl --user daemon-reload`。管理员执行 `sudo loginctl enable-linger exouser` 后，`systemctl --user enable --now cs598-study.service` 可使后端在 VM 重启后自动启动。持有该域名的组员可在 VM 终端输入下列命令配置 token，输入时不会显示字符，也不会把 token 本身写入 shell 历史：
 
@@ -165,5 +169,7 @@ curl https://hurdle-plentiful-sample.ngrok-free.dev/api/health
 - `npm run build`：验证生产构建。
 
 自动化测试无需真实 API 密钥，也不会调用模型。后端测试使用临时本机端口和 SQLite；前端使用 jsdom 模拟 `fetch`。真实模型输出、ngrok 网络、浏览器布局和最终研究效果仍需单独验证。
+
+在已配置 Jetstream 的虚拟机中运行 `node scripts/verify-chat-stream.js`，可用虚构东京请求检查完整流式接口；脚本使用内存数据库，不会添加研究参与者记录。输出包括首段正文延迟和等待事件数。此命令会实际调用模型，计时受服务端负载影响。
 
 API 参考：[Responses 结构化输出](https://developers.openai.com/api/docs/guides/structured-outputs)、[GPT-4.1 mini 模型](https://developers.openai.com/api/docs/models/gpt-4.1-mini)。

@@ -8,10 +8,10 @@ import { scenarios } from '../../src/data';
 const KEY='clarity-study-v3';
 const question={text:'Let’s understand your needs.',questions:['What is your budget?','What matters most?'],finished:false};
 const final={text:'Here is your personalized plan.',questions:[],finished:true};
-function response(body,ok=true){return {ok,json:async()=>body};}
+function response(body,ok=true){return {ok,json:async()=>body,body:ok&&body?.saved===undefined?new ReadableStream({start(controller){controller.enqueue(new TextEncoder().encode(JSON.stringify({type:'done',reply:body})+'\n'));controller.close();}}):null};}
 function mockReplies(...replies){
  const queue=[...replies];
- const fetch=vi.fn((url)=>Promise.resolve(url==='/api/chat'?response(queue.shift()):response({saved:true})));
+ const fetch=vi.fn((url)=>Promise.resolve(url==='/api/chat/stream'?response(queue.shift()):response({saved:true})));
  vi.stubGlobal('fetch',fetch);
  return fetch;
 }
@@ -28,7 +28,7 @@ function seed(overrides={}){
 }
 const click=async name=>userEvent.click(screen.getByRole('button',{name,exact:true}));
 async function start(){await click('Begin conversation');await screen.findByText('Let’s understand your needs.');}
-function requests(fetch){return fetch.mock.calls.filter(([url])=>url==='/api/chat').map(([,options])=>JSON.parse(options.body));}
+function requests(fetch){return fetch.mock.calls.filter(([url])=>url==='/api/chat/stream').map(([,options])=>JSON.parse(options.body));}
 function savedRequests(fetch,path){return fetch.mock.calls.filter(([url])=>url===path).map(([,options])=>JSON.parse(options.body));}
 async function rate(value='4'){
  for(const group of screen.getAllByRole('group'))await userEvent.click(within(group).getByRole('radio',{name:value,exact:true}));
@@ -91,7 +91,7 @@ describe('Scenario briefing and conversation',()=>{
  });
  it('blocks duplicate submissions and navigation while a response is pending',async()=>{
   let resolve;const fetch=vi.fn(()=>new Promise(r=>{resolve=r;}));vi.stubGlobal('fetch',fetch);render(<App/>);
-  await click('Begin conversation');expect(screen.getByRole('status')).toHaveTextContent('thinking');
+  await click('Begin conversation');expect(screen.getByRole('status')).toHaveTextContent('Waiting for the model');
   expect(screen.getByRole('textbox',{name:'Your message'})).toBeDisabled();expect(screen.getByRole('button',{name:'End & reflect'})).toBeDisabled();
   fireEvent.submit(screen.getByRole('textbox',{name:'Your message'}).closest('form'));expect(fetch).toHaveBeenCalledTimes(1);
   await act(async()=>resolve(response(question)));expect(screen.queryByRole('status')).not.toBeInTheDocument();
@@ -170,7 +170,7 @@ describe('Reflections and completion',()=>{
 
 it('keeps the chat open when saving the ending fails, then retries the same ending',async()=>{
  let attempts=0;
- const fetch=vi.fn(url=>Promise.resolve(url==='/api/chat'?response(question):url==='/api/end'&&++attempts===1?response({error:'Disk unavailable'},false):response({saved:true})));
+ const fetch=vi.fn(url=>Promise.resolve(url==='/api/chat/stream'?response(question):url==='/api/end'&&++attempts===1?response({error:'Disk unavailable'},false):response({saved:true})));
  vi.stubGlobal('fetch',fetch);render(<App/>);await start();
  await click('End & reflect');
  expect(await screen.findByRole('alert')).toHaveTextContent('Disk unavailable');

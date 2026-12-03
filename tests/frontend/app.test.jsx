@@ -170,7 +170,7 @@ describe('Reflections and completion',()=>{
   expect(screen.getByRole('button',{name:'I agree — continue'})).toBeInTheDocument();expect(JSON.parse(sessionStorage.getItem(KEY)).results).toEqual([]);
  });
  it('help can be opened and dismissed without altering progress',async()=>{
-   render(<App/>);await click('How it works');expect(screen.getByRole('dialog')).toHaveTextContent('Your chat messages go through the backend');await click('Got it');expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+   render(<App/>);await click('How it works');expect(screen.getByRole('dialog')).toHaveTextContent('Select End & reflect when you’re ready to finish the conversation.');await click('Got it');expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
  });
 });
 

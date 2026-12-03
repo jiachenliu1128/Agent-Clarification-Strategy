@@ -41,7 +41,7 @@ describe('Scenario briefing and conversation',()=>{
   expect(screen.queryByText(/1,800|280,000|5 days in Paris/)).not.toBeInTheDocument();
   expect(screen.getByText(opening,{exact:false})).toBeInTheDocument();
   await start();
-  expect(requests(fetch)).toEqual([{sessionId:'11111111-1111-4111-8111-111111111111',scenarioId:id,messages:[{role:'user',text:opening,auto:true,action:'opening'}]}]);
+  expect(requests(fetch)).toEqual([{sessionId:'11111111-1111-4111-8111-111111111111',scenarioId:id,conditions:Object.fromEntries(scenarios.map(s=>[s.id,s.mode])),messages:[{role:'user',text:opening,auto:true,action:'opening'}]}]);
   expect(screen.getByRole('heading',{name:`Agent 0${index+1}`})).toBeInTheDocument();
   expect(screen.getAllByRole('button',{name:'refuse to answer'})).toHaveLength(2);
  });
@@ -269,4 +269,32 @@ it.each([0,1])('preserves the draft when refusing in scenario index %s',async in
  await click('Send message');await screen.findByText(final.text);
  expect(requests(fetch)[2].messages.at(-1).text).toBe('I enjoy museums and local food.');
  expect(input).toHaveValue('');
+});
+
+it.each([0,1,2,3])('uses swapped conditions for scenario %s in chat, ending and survey requests',async index=>{
+ const conditions={paris:'sequential',tokyo:'batch',retirement:'sequential',chicago:'batch'};
+ seed({index,conditions});const fetch=mockReplies(question);const view=render(<App/>);
+ await start();
+ expect(requests(fetch)[0].conditions).toEqual(conditions);
+ expect(screen.getByRole('button',{name:conditions[scenarios[index].id]==='batch'?'Skip questions':'Skip question'})).toBeInTheDocument();
+ await click('End & reflect');
+ for(let i=0;i<6;i++)await userEvent.click(screen.getAllByRole('group')[i].querySelector('input[value="4"]'));
+ await click(index===3?'Finish study':'Next scenario');
+ await waitFor(()=>expect(savedRequests(fetch,'/api/results')).toHaveLength(1));
+ expect(savedRequests(fetch,'/api/end')[0].conditions).toEqual(conditions);
+ expect(savedRequests(fetch,'/api/reflection')[0].conditions).toEqual(conditions);
+ expect(savedRequests(fetch,'/api/results')[0].result.condition).toBe(conditions[scenarios[index].id]);
+ view.unmount();rawRender(<App/>);
+ expect(JSON.parse(sessionStorage.getItem(KEY)).conditions).toEqual(conditions);
+});
+
+it.each([0,0.99])('assigns opposite conditions within each domain for new participants (random %s)',randomValue=>{
+ sessionStorage.clear();const random=vi.spyOn(Math,'random').mockReturnValue(randomValue);
+ rawRender(<App/>);
+ const {conditions}=JSON.parse(sessionStorage.getItem(KEY));
+ expect(conditions.paris).toBe(randomValue<0.5?'batch':'sequential');
+ expect(conditions.tokyo).not.toBe(conditions.paris);
+ expect(conditions.retirement).toBe(randomValue<0.5?'batch':'sequential');
+ expect(conditions.chicago).not.toBe(conditions.retirement);
+ random.mockRestore();
 });

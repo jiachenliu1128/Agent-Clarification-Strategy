@@ -334,7 +334,23 @@ test('nickname is validated and stored under the same participant ID in both dat
  assert.equal((await post('x'.repeat(81))).status,400);
  assert.equal((await post('  Traveler  ')).status,200);
  assert.equal((await post('Traveler')).status,200);
- assert.deepEqual(studyStore.db.prepare('SELECT * FROM participants').all().map(row=>({...row})),[{participant_id:sessionId,nickname:'Traveler'}]);
+ assert.deepEqual(studyStore.db.prepare('SELECT participant_id,nickname FROM participants').all().map(row=>({...row})),[{participant_id:sessionId,nickname:'Traveler'}]);
  store.save(sessionId,{scenario:'paris',condition:'batch'});
  assert.equal(store.export()[0].nickname,'Traveler');
+});
+
+test('randomized conditions control prompts and remain fixed for a participant',async t=>{
+ const studyStore=openStudyStore(':memory:');t.after(()=>studyStore.close());
+ const calls=[];
+ const post=await serve(t,{studyStore,client:{responses:{create:async body=>{calls.push(body);return result({text:'Tell me more.',questions:['Your goal?'],finished:false});}}}});
+ const conditions={paris:'sequential',tokyo:'batch',retirement:'sequential',chicago:'batch'};
+ for(const scenarioId of Object.keys(conditions)){
+  const response=await post({sessionId,scenarioId,conditions,messages:payload.messages});
+  assert.equal(response.status,200);
+  assert.equal(calls.at(-1).text.format.schema.properties.questions.maxItems,conditions[scenarioId]==='sequential'?1:6);
+ }
+ assert.equal((await post({sessionId,...payload,conditions:{...conditions,paris:'batch',tokyo:'sequential'}})).status,400);
+ assert.equal((await post({...payload,conditions:{...conditions,tokyo:'sequential'}})).status,400);
+ assert.deepEqual(JSON.parse(studyStore.db.prepare('SELECT conditions_json FROM participants WHERE participant_id=?').get(sessionId).conditions_json),conditions);
+ assert.deepEqual(studyStore.db.prepare('SELECT scenario_id,strategy FROM conversations WHERE session_id=?').all(sessionId).map(row=>({...row})).sort((a,b)=>a.scenario_id.localeCompare(b.scenario_id)),Object.entries(conditions).map(([scenario_id,strategy])=>({scenario_id,strategy})).sort((a,b)=>a.scenario_id.localeCompare(b.scenario_id)));
 });

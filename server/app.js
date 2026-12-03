@@ -28,12 +28,19 @@ function validateMessages(messages, requireUserLast = true) {
   }
   if (messages[0].role !== 'user' || (requireUserLast && messages.at(-1).role !== 'user')) throw new Error('Conversation must start with a user message and end with the expected role.');
 }
+function conditionsFor(value){
+ const defaults=Object.fromEntries(Object.entries(contexts).map(([id,context])=>[id,context.strategy]));
+ if(value===undefined)return defaults;
+ if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length!==4||!Object.keys(defaults).every(id=>['batch','sequential'].includes(value[id]))||value.paris===value.tokyo||value.retirement===value.chicago)throw new Error('Invalid scenario conditions.');
+ return Object.fromEntries(Object.keys(defaults).map(id=>[id,value[id]]));
+}
+function scenarioContext(body){return {...contexts[body.scenarioId],strategy:conditionsFor(body.conditions)[body.scenarioId]};}
 export function validate(body) {
   if (!body || !Object.hasOwn(contexts, body.scenarioId)) throw new Error('Unknown scenario.');
   validateMessages(body.messages);
   if (body.sessionId !== undefined && !validSessionId(body.sessionId)) throw new Error('Invalid session ID.');
   if (body.retry !== undefined && typeof body.retry !== 'boolean') throw new Error('Invalid retry flag.');
-  return contexts[body.scenarioId];
+  return scenarioContext(body);
 }
 
 export function createApp({ client, model = 'gpt-4.1-mini', provider = 'openai', reasoningEffort, store = null, studyStore = null, publicOrigin, dailyChatLimit = 2000 } = {}) {
@@ -48,6 +55,15 @@ export function createApp({ client, model = 'gpt-4.1-mini', provider = 'openai',
   });
   app.use(express.json({ limit: '128kb' }));
   app.get('/api/health', (req, res) => res.json({ ok: true, configured: Boolean(client), model }));
+  app.use(['/api/chat','/api/chat/stream','/api/end','/api/reflection','/api/results','/api/participant'], (req,res,next)=>{
+    if(req.method!=='POST')return next();
+    try {
+      const conditions=conditionsFor(req.body?.conditions);
+      const id=req.body?.sessionId||req.body?.participantId;
+      if(studyStore&&validSessionId(id))studyStore.bindConditions(id,conditions);
+      next();
+    }catch(error){res.status(400).json({error:error.message});}
+  });
   app.post('/api/participant', (req,res) => {
     const {sessionId,nickname}=req.body||{};
     if(!validSessionId(sessionId)||typeof nickname!=='string'||!nickname.trim()||nickname.trim().length>80)return res.status(400).json({error:'Enter a nickname of 1 to 80 characters.'});
@@ -60,7 +76,7 @@ export function createApp({ client, model = 'gpt-4.1-mini', provider = 'openai',
     try {
       const {participantId,result}=req.body||{};
       if(typeof participantId!=='string'||!/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(participantId))throw new Error('Invalid participant ID.');
-      if(!result||!Object.hasOwn(contexts,result.scenario)||result.condition!==contexts[result.scenario].strategy)throw new Error('Invalid scenario or condition.');
+      if(!result||!Object.hasOwn(contexts,result.scenario)||result.condition!==conditionsFor(req.body.conditions)[result.scenario])throw new Error('Invalid scenario or condition.');
       if(!Array.isArray(result.messages)||!result.messages.length||result.messages.length>80)throw new Error('Invalid transcript.');
       // validate() requires a final user message; results may finish with an assistant.
       for(const message of result.messages)validate({scenarioId:result.scenario,messages:[{role:'user',text:'validation'},message,{role:'user',text:'validation'}]});
@@ -236,7 +252,7 @@ If the user requests proceeding or stopping, return no questions. Continue to su
       if (!validSessionId(body.sessionId)) throw new Error('Invalid session ID.');
       validateMessages(body.messages, false);
       if (!endReasons.has(body.endReason)) throw new Error('Invalid end reason.');
-      context = contexts[body.scenarioId];
+      context = scenarioContext(body);
     } catch (error) { return res.status(400).json({ error: error.message }); }
     try {
       studyStore.endConversation(req.body.sessionId, req.body.scenarioId, context.strategy, req.body.messages, req.body.endReason);
@@ -255,7 +271,7 @@ If the user requests proceeding or stopping, return no questions. Continue to su
           Object.keys(body.ratings).length !== 6 || !Array.from({ length: 6 }, (_, i) => String(i)).every(key => Number.isInteger(body.ratings[key]) && body.ratings[key] >= 1 && body.ratings[key] <= 5)) throw new Error('Answer all six ratings from 1 to 5.');
       if (!validString(body.comment, 10000)) throw new Error('Invalid comment.');
       if (body.endReason !== undefined && !endReasons.has(body.endReason)) throw new Error('Invalid end reason.');
-      context = contexts[body.scenarioId];
+      context = scenarioContext(body);
     } catch (error) { return res.status(400).json({ error: error.message }); }
     try {
       studyStore.saveReflection(req.body.sessionId, req.body.scenarioId, context.strategy, req.body.messages, req.body.ratings, req.body.comment, req.body.endReason);

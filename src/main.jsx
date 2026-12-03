@@ -19,21 +19,29 @@ function validScenarioOrder(order){
  return Array.isArray(order)&&order.length===scenarioIds.length&&new Set(order).size===scenarioIds.length&&order.every(id=>scenarioIds.includes(id));
 }
 
+const defaultConditions=Object.fromEntries(scenarios.map(s=>[s.id,s.mode]));
+function randomizedConditions(){
+ const travel=Math.random()<0.5,financial=Math.random()<0.5;
+ return {paris:travel?'batch':'sequential',tokyo:travel?'sequential':'batch',retirement:financial?'batch':'sequential',chicago:financial?'sequential':'batch'};
+}
+function validConditions(value){
+ return value&&['paris','retirement'].every(id=>['batch','sequential'].includes(value[id]))&&value.paris!==value.tokyo&&value.retirement!==value.chicago&&['tokyo','chicago'].every(id=>['batch','sequential'].includes(value[id]));
+}
 function initial(){
- const empty={participantId:crypto.randomUUID(),agreedAt:null,nickname:'',scenarioOrder:shuffledScenarioOrder(),index:0,stage:'home',messages:[],turn:0,finished:false,endReason:null,results:[],ratings:{},comment:''};
+ const empty={participantId:crypto.randomUUID(),agreedAt:null,nickname:'',scenarioOrder:shuffledScenarioOrder(),conditions:randomizedConditions(),index:0,stage:'home',messages:[],turn:0,finished:false,endReason:null,results:[],ratings:{},comment:''};
  try{
   const saved=JSON.parse(sessionStorage.getItem(KEY));
   const validMessage=m=>m&&['user','assistant'].includes(m.role)&&typeof m.text==='string'&&(m.questions===undefined||(Array.isArray(m.questions)&&m.questions.every(q=>typeof q==='string')))&&(m.refusedQuestion===undefined||typeof m.refusedQuestion==='string');
-  if(saved&&Number.isInteger(saved.index)&&saved.index>=0&&saved.index<4&&['home','nickname','intro','chat','survey','done'].includes(saved.stage)&&Array.isArray(saved.messages)&&saved.messages.every(validMessage)&&Array.isArray(saved.results)&&saved.results.length<=4&&saved.ratings&&typeof saved.ratings==='object'&&!Array.isArray(saved.ratings)&&typeof saved.comment==='string'&&Number.isInteger(saved.turn)&&saved.turn>=0&&typeof saved.finished==='boolean'&&(saved.refused===undefined||(Array.isArray(saved.refused)&&saved.refused.every(k=>typeof k==='string'))))return {...saved,scenarioOrder:validScenarioOrder(saved.scenarioOrder)?saved.scenarioOrder:[...scenarioIds],nickname:typeof saved.nickname==='string'?saved.nickname:'',participantId:saved.participantId||empty.participantId,endReason:saved.endReason||null,stage:'home',resumeStage:saved.stage==='home'?(['intro','chat','survey','done'].includes(saved.resumeStage)?saved.resumeStage:'intro'):saved.stage==='nickname'?'intro':saved.stage};
+  if(saved&&Number.isInteger(saved.index)&&saved.index>=0&&saved.index<4&&['home','nickname','intro','chat','survey','done'].includes(saved.stage)&&Array.isArray(saved.messages)&&saved.messages.every(validMessage)&&Array.isArray(saved.results)&&saved.results.length<=4&&saved.ratings&&typeof saved.ratings==='object'&&!Array.isArray(saved.ratings)&&typeof saved.comment==='string'&&Number.isInteger(saved.turn)&&saved.turn>=0&&typeof saved.finished==='boolean'&&(saved.refused===undefined||(Array.isArray(saved.refused)&&saved.refused.every(k=>typeof k==='string'))))return {...saved,conditions:validConditions(saved.conditions)?saved.conditions:{...defaultConditions},scenarioOrder:validScenarioOrder(saved.scenarioOrder)?saved.scenarioOrder:[...scenarioIds],nickname:typeof saved.nickname==='string'?saved.nickname:'',participantId:saved.participantId||empty.participantId,endReason:saved.endReason||null,stage:'home',resumeStage:saved.stage==='home'?(['intro','chat','survey','done'].includes(saved.resumeStage)?saved.resumeStage:'intro'):saved.stage==='nickname'?'intro':saved.stage};
  }catch{}
  return empty;
 }
-export default function App(){const [state,setState]=useState(initial),[draft,setDraft]=useState(''),[help,setHelp]=useState(false),[reset,setReset]=useState(false);const [busy,setBusy]=useState(false),[streamText,setStreamText]=useState(''),[waitSeconds,setWaitSeconds]=useState(0),[error,setError]=useState('');const [saving,setSaving]=useState(false),[saveError,setSaveError]=useState('');const saveLock=useRef(false);const inflight=useRef(false);const bottom=useRef(null);const s=scenarios.find(scenario=>scenario.id===state.scenarioOrder[state.index]);const update=(v)=>setState(p=>({...p,...v}));useEffect(()=>{sessionStorage.setItem(KEY,JSON.stringify(state));},[state]);useEffect(()=>{bottom.current?.scrollIntoView({behavior:busy?'auto':'smooth',block:'nearest'});},[state.messages,busy,error,streamText]);
+export default function App(){const [state,setState]=useState(initial),[draft,setDraft]=useState(''),[help,setHelp]=useState(false),[reset,setReset]=useState(false);const [busy,setBusy]=useState(false),[streamText,setStreamText]=useState(''),[waitSeconds,setWaitSeconds]=useState(0),[error,setError]=useState('');const [saving,setSaving]=useState(false),[saveError,setSaveError]=useState('');const saveLock=useRef(false);const inflight=useRef(false);const bottom=useRef(null);const selected=scenarios.find(scenario=>scenario.id===state.scenarioOrder[state.index]);const s={...selected,mode:state.conditions[selected.id]};const update=(v)=>setState(p=>({...p,...v}));useEffect(()=>{sessionStorage.setItem(KEY,JSON.stringify(state));},[state]);useEffect(()=>{bottom.current?.scrollIntoView({behavior:busy?'auto':'smooth',block:'nearest'});},[state.messages,busy,error,streamText]);
 async function ask(messages,retry=false){
  if(inflight.current)return;
  inflight.current=true;setBusy(true);setStreamText('');setWaitSeconds(0);setError('');
  try{
-   const response=await fetch('/api/chat/stream',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:state.participantId,scenarioId:s.id,messages,...(retry?{retry:true}:{})}),signal:AbortSignal.timeout(180000)});
+   const response=await fetch('/api/chat/stream',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:state.participantId,conditions:state.conditions,scenarioId:s.id,messages,...(retry?{retry:true}:{})}),signal:AbortSignal.timeout(180000)});
    const data=await readChatStream(response,delta=>setStreamText(text=>text+delta),setWaitSeconds);
    update({messages:[...messages,{role:'assistant',text:data.text,questions:data.questions,finished:data.finished}],finished:data.finished});
  }catch(err){setError(err.name==='TimeoutError'?'The request timed out. Please retry.':err.message||'Could not reach the backend.');}
@@ -43,7 +51,7 @@ async function saveNickname(e){
  e.preventDefault();if(saveLock.current||!state.nickname?.trim())return;
  saveLock.current=true;setSaving(true);setSaveError('');
  try{
-  const response=await fetch('/api/participant',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:state.participantId,nickname:state.nickname.trim()}),signal:AbortSignal.timeout(15000)});
+  const response=await fetch('/api/participant',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:state.participantId,conditions:state.conditions,nickname:state.nickname.trim()}),signal:AbortSignal.timeout(15000)});
   const data=await response.json();
   if(!response.ok||data.saved!==true)throw new Error(data.error||'Could not save your nickname.');
   update({nickname:state.nickname.trim(),stage:state.resumeStage||'intro'});
@@ -68,7 +76,7 @@ async function endConversation(reason){
  if(inflight.current||saveLock.current)return;
  saveLock.current=true;setSaving(true);setSaveError('');
  try{
-  const response=await fetch('/api/end',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:state.participantId,scenarioId:s.id,messages:state.messages,endReason:reason}),signal:AbortSignal.timeout(15000)});
+  const response=await fetch('/api/end',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:state.participantId,conditions:state.conditions,scenarioId:s.id,messages:state.messages,endReason:reason}),signal:AbortSignal.timeout(15000)});
   const data=await response.json().catch(()=>({error:'Could not read the save response.'}));
   if(!response.ok||data.saved!==true)throw new Error(data.error||'Could not save the conversation ending.');
   update({stage:'survey',endReason:reason});
@@ -79,10 +87,10 @@ async function submit(e){
  e.preventDefault();if(saveLock.current)return;saveLock.current=true;setSaving(true);setSaveError('');
  const result={scenario:s.id,condition:s.mode,messages:state.messages,ratings:state.ratings,comment:state.comment};
  try{
-  const reflection=await fetch('/api/reflection',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:state.participantId,scenarioId:s.id,messages:state.messages,ratings:state.ratings,comment:state.comment,endReason:state.endReason||(state.finished?'completed':'early_end')}),signal:AbortSignal.timeout(15000)});
+  const reflection=await fetch('/api/reflection',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:state.participantId,conditions:state.conditions,scenarioId:s.id,messages:state.messages,ratings:state.ratings,comment:state.comment,endReason:state.endReason||(state.finished?'completed':'early_end')}),signal:AbortSignal.timeout(15000)});
   const reflectionData=await reflection.json().catch(()=>({error:'Could not read the save response.'}));
   if(!reflection.ok||reflectionData.saved!==true)throw new Error(reflectionData.error||'Could not save the reflection.');
-  const response=await fetch('/api/results',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({participantId:state.participantId,result}),signal:AbortSignal.timeout(15000)});
+  const response=await fetch('/api/results',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({participantId:state.participantId,conditions:state.conditions,result}),signal:AbortSignal.timeout(15000)});
   const data=await response.json().catch(()=>({error:'Could not read the save response.'}));
   if(!response.ok||data.saved!==true)throw new Error(data.error||'Could not save your responses.');
   const results=[...state.results,result];

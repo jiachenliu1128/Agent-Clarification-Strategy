@@ -69,8 +69,20 @@ export function openStudyStore(path) {
   })));
  const participantDb = db;
  participantDb.exec('CREATE TABLE IF NOT EXISTS participants (participant_id TEXT PRIMARY KEY, nickname TEXT NOT NULL)');
+ if(!db.prepare('PRAGMA table_info(participants)').all().some(column=>column.name==='conditions_json'))db.exec('ALTER TABLE participants ADD COLUMN conditions_json TEXT');
   return {
     db,
+    bindConditions(id,conditions) {
+      const existing=db.prepare('SELECT conditions_json FROM participants WHERE participant_id=?').get(id);
+      if(existing?.conditions_json){
+        const saved=JSON.parse(existing.conditions_json);
+        if(Object.keys(conditions).some(key=>saved[key]!==conditions[key]))throw new Error('Scenario conditions do not match this participant.');
+        return;
+      }
+      const previous=db.prepare('SELECT scenario_id,strategy FROM conversations WHERE session_id=?').all(id);
+      if(previous.some(row=>conditions[row.scenario_id]!==row.strategy))throw new Error('Scenario conditions do not match existing conversations.');
+      db.prepare("INSERT INTO participants (participant_id,nickname,conditions_json) VALUES (?,'',?) ON CONFLICT(participant_id) DO UPDATE SET conditions_json=excluded.conditions_json").run(id,JSON.stringify(conditions));
+    },
     saveParticipant(id,nickname) { participantDb.prepare('INSERT INTO participants (participant_id,nickname) VALUES (?,?) ON CONFLICT(participant_id) DO UPDATE SET nickname=excluded.nickname').run(id,nickname); },
     saveConversation(sessionId, scenarioId, strategy, messages) {
       saveChat.run(sessionId, scenarioId, strategy, serializeMessages(messages));

@@ -95,7 +95,7 @@ test('one participant flow saves both incremental conversation data and submitte
 
 test('all four scenarios and nonstandard actions are stored with their study branches', async t => {
  const store=openStudyStore(':memory:');t.after(()=>store.close());
- const post=await serve(t,{studyStore:store,client:{responses:{create:async()=>result({text:'Plan or acknowledgment.',questions:[],finished:true})}}});
+ const post=await serve(t,{studyStore:store,client:{responses:{create:async body=>result(body.text.format.schema.properties.finished.enum?.[0]===false?{text:'Next question.',questions:['What matters most?'],finished:false}:{text:'Plan or acknowledgment.',questions:[],finished:true})}}});
  const actions={
   paris:['opening','refuse'],tokyo:['opening','skip'],retirement:['opening','proceed'],chicago:['opening','answer','followup'],
  };
@@ -353,4 +353,13 @@ test('randomized conditions control prompts and remain fixed for a participant',
  assert.equal((await post({...payload,conditions:{...conditions,tokyo:'sequential'}})).status,400);
  assert.deepEqual(JSON.parse(studyStore.db.prepare('SELECT conditions_json FROM participants WHERE participant_id=?').get(sessionId).conditions_json),conditions);
  assert.deepEqual(studyStore.db.prepare('SELECT scenario_id,strategy FROM conversations WHERE session_id=?').all(sessionId).map(row=>({...row})).sort((a,b)=>a.scenario_id.localeCompare(b.scenario_id)),Object.entries(conditions).map(([scenario_id,strategy])=>({scenario_id,strategy})).sort((a,b)=>a.scenario_id.localeCompare(b.scenario_id)));
+});
+
+test('completed conversations reject follow-ups without calling the model',async t=>{
+ let calls=0;
+ const post=await serve(t,{client:{responses:{create:async()=>{calls++;return result({text:'No more.',questions:[],finished:true});}}}});
+ const body={...payload,messages:[...payload.messages,{role:'assistant',text:'Final recommendation.',questions:[],finished:true},{role:'user',text:'One more question.',action:'followup'}]};
+ assert.equal((await post(body)).status,400);
+ const stream=await post.stream(body);assert.equal(stream.status,400);
+ assert.equal(calls,0);
 });

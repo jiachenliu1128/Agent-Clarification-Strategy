@@ -51,6 +51,7 @@ export function analyzeConversation(messages, strategy) {
     remaining: QUESTION_LIMIT - questionCount,
     maxQuestions: mustFinish || batchRefusalPending ? 0 : strategy === 'batch' ? QUESTION_LIMIT : 1,
     mustFinish,
+    mustClarify: strategy === 'sequential' && !mustFinish,
     batchRefusalPending,
   };
 }
@@ -62,6 +63,7 @@ export function validateAgentReply(reply, policy) {
       (reply.finished && reply.questions.length) ||
       (!reply.text.trim() && !reply.questions.length) ||
       (policy.mustFinish && !reply.finished) ||
+      (policy.mustClarify && (reply.finished || reply.questions.length !== 1)) ||
       (!reply.finished && !reply.questions.length)) throw new Error('Invalid model output');
   const newQuestions = new Set();
   for (const question of reply.questions) {

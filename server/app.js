@@ -103,6 +103,7 @@ export function createApp({ client, model = 'gpt-4.1-mini', provider = 'openai',
     let context, policy;
     try {
       context = validate(req.body);
+      if(req.body.messages.some(message=>message.role==='assistant'&&message.finished===true))throw new Error('This conversation is complete. Continue to reflection.');
       policy = analyzeConversation(req.body.messages, context.strategy);
     } catch (error) { return res.status(400).json({ error: error.message }); }
     if (studyStore && !validSessionId(req.body.sessionId)) return res.status(400).json({ error: 'Invalid session ID.' });
@@ -136,14 +137,14 @@ export function createApp({ client, model = 'gpt-4.1-mini', provider = 'openai',
 This is a fictional research role-play. Only use participant details actually disclosed in the conversation. No budget, duration, preferences, experience, or financial circumstances are predetermined. Ask for relevant missing details according to the clarification strategy; never present undisclosed details as user facts. Financial content is educational, not professional financial advice. Do not invent current prices, rates, or verified market data.
 Return JSON matching the schema. Put all clarification questions exclusively in questions, not in text. text contains a brief introduction, acknowledgment, or recommendation. Write text as plain text with real line breaks, not Markdown or literal backslash-n sequences. finished is true when providing a recommendation or honoring a request to stop; otherwise false. No questions when finished is true.
 You have ${remaining} questions left, and may ask at most ${maxQuestions} in this response. Never repeat a declined question.
-${policy.mustFinish ? 'This response must be final: set finished to true and return no questions.' : 'If you are still clarifying, return at least one question.'}
-UI refusal events include the exact declined question. For batch, a refusal of ONE question is not submission of all answers: acknowledge it, return questions: [], finished: false, and let the user answer the remaining questions. If every batch question has been refused, or the user asks to proceed, provide a recommendation with stated limitations and finished: true. Do not introduce new batch questions. For sequential, skip the declined information and ask the next relevant question within budget, or finish if enough information is available.
-If the user requests proceeding or stopping, return no questions. Continue to support follow-up messages after a recommendation without restarting clarification.`;
+${policy.mustFinish ? 'This response must be final: set finished to true and return no questions.' : policy.mustClarify ? 'This is sequential clarification question '+(policy.questionCount+1)+' of 6. You MUST ask exactly one new question and set finished to false. Do not give the final recommendation yet, even if you already have enough information. text may only acknowledge the answer or briefly introduce the next question.' : 'If you are still clarifying, return at least one question.'}
+UI refusal events include the exact declined question. For batch, a refusal of ONE question is not submission of all answers: acknowledge it, return questions: [], finished: false, and let the user answer the remaining questions. If every batch question has been refused, or the user asks to proceed, provide a recommendation with stated limitations and finished: true. Do not introduce new batch questions. For sequential, skip the declined information and ask the next relevant question within budget, and finish only after all six question turns or an explicit request to proceed.
+If the user requests proceeding or stopping, return no questions. Do not invite follow-up messages after a final recommendation.`;
     try {
       const input = messages.map(m => ({ role: m.role, content: [m.refusedQuestion ? `Regarding question: ${m.refusedQuestion}` : '', m.text, ...(m.questions || [])].filter(Boolean).join('\n') }));
       const schema = {
           type: 'object', additionalProperties: false,
-          properties: { text: { type: 'string' }, questions: { type: 'array', items: { type: 'string' }, maxItems: maxQuestions }, finished: { type: 'boolean' } },
+          properties: { text: { type: 'string' }, questions: { type: 'array', items: { type: 'string' }, minItems: policy.mustClarify ? 1 : 0, maxItems: maxQuestions }, finished: { type: 'boolean', ...(policy.mustClarify ? { enum: [false] } : policy.mustFinish ? { enum: [true] } : {}) } },
           required: ['text', 'questions', 'finished'],
         };
       let outputText;

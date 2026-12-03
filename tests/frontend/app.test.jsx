@@ -45,7 +45,7 @@ describe('Scenario briefing and conversation',()=>{
   expect(screen.getByRole('heading',{name:`Agent 0${index+1}`})).toBeInTheDocument();
   expect(screen.getAllByRole('button',{name:'refuse to answer'})).toHaveLength(2);
  });
- it('sends typed messages, completes, and supports a follow-up',async()=>{
+ it('sends typed messages and locks the conversation after a final answer',async()=>{
   const fetch=mockReplies(question,final,{...final,text:'Updated plan.'});render(<App/>);await start();
   const input=screen.getByRole('textbox',{name:'Your message'});
   await userEvent.type(input,'A relaxed trip.');await click('Send message');
@@ -53,9 +53,15 @@ describe('Scenario briefing and conversation',()=>{
   expect(requests(fetch)[1].messages.at(-1).text).toBe('A relaxed trip.');
   expect(requests(fetch)[1].messages.at(-1).action).toBe('answer');
   expect(screen.getByRole('button',{name:'Continue to reflection'})).toBeEnabled();
-  await userEvent.type(input,'Please revise the second day.{Enter}');
-  await screen.findByText('Updated plan.');expect(fetch).toHaveBeenCalledTimes(3);
-  expect(requests(fetch)[2].messages.at(-1).action).toBe('followup');
+  expect(input).toBeDisabled();
+  expect(screen.getByRole('button',{name:'Send message'})).toBeDisabled();
+  expect(screen.getByRole('button',{name:'End & reflect'})).toHaveClass('primary');
+  fireEvent.change(input,{target:{value:'Please revise the second day.'}});
+  fireEvent.keyDown(input,{key:'Enter'});
+  fireEvent.submit(input.closest('form'));
+  expect(requests(fetch)).toHaveLength(2);
+  await click('End & reflect');
+  expect(screen.getByRole('heading',{name:'How did that feel?'})).toBeInTheDocument();
  });
  it('blocks empty messages, preserves Shift+Enter and IME composition, without supplying preset answers',async()=>{
   const fetch=mockReplies(question);render(<App/>);await start();

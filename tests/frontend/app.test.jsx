@@ -24,7 +24,7 @@ function render(ui){
  return view;
 }
 function seed(overrides={}){
- sessionStorage.setItem(KEY,JSON.stringify({participantId:'11111111-1111-4111-8111-111111111111',agreedAt:'2026-10-20T00:00:00Z',index:0,stage:'intro',messages:[],turn:0,finished:false,endReason:null,results:[],ratings:{},comment:'',...overrides}));
+ sessionStorage.setItem(KEY,JSON.stringify({participantId:'11111111-1111-4111-8111-111111111111',agreedAt:'2026-10-20T00:00:00Z',nickname:'Test participant',index:0,stage:'intro',messages:[],turn:0,finished:false,endReason:null,results:[],ratings:{},comment:'',...overrides}));
 }
 const click=async name=>userEvent.click(screen.getByRole('button',{name,exact:true}));
 async function start(){await click('Begin conversation');await screen.findByText('Let’s understand your needs.');}
@@ -124,7 +124,7 @@ describe('Errors and session recovery',()=>{
   await waitFor(()=>expect(JSON.parse(sessionStorage.getItem(KEY)).messages).toHaveLength(2));view.unmount();render(<App/>);
   expect(screen.getByText(question.text)).toBeInTheDocument();expect(fetch).toHaveBeenCalledTimes(1);
  });
- it.each(['{bad json',JSON.stringify({index:99,stage:'intro'}),JSON.stringify({agreedAt:'2026-10-20T00:00:00Z',index:0,stage:'chat'})])('ignores invalid saved state: %s',value=>{
+ it.each(['{bad json',JSON.stringify({index:99,stage:'intro'}),JSON.stringify({agreedAt:'2026-10-20T00:00:00Z',nickname:'Test participant',index:0,stage:'chat'})])('ignores invalid saved state: %s',value=>{
   sessionStorage.setItem(KEY,value);render(<App/>);expect(screen.getByRole('button',{name:'I agree — continue'})).toBeInTheDocument();
  });
 });
@@ -206,11 +206,15 @@ it('does not advance when the final results save fails after the reflection save
  const fetch=mockReplies(question);const view=rawRender(<App/>);
  expect(screen.getByRole('button',{name:'I agree — continue'})).toBeInTheDocument();
  expect(screen.queryByRole('button',{name:'Begin conversation'})).not.toBeInTheDocument();expect(fetch).not.toHaveBeenCalled();
- await click('I agree — continue');expect(screen.getByRole('button',{name:'Begin conversation'})).toBeInTheDocument();
+ await click('I agree — continue');
+ if(screen.queryByLabelText('Nickname')){await userEvent.type(screen.getByLabelText('Nickname'),'Test nickname');await click('Continue');await screen.findByRole('button',{name:'Begin conversation'});}
+ expect(screen.getByRole('button',{name:'Begin conversation'})).toBeInTheDocument();
  expect(JSON.parse(sessionStorage.getItem(KEY)).agreedAt).toBeTruthy();view.unmount();rawRender(<App/>);
  expect(screen.getByRole('button',{name:'I agree — continue'})).toBeInTheDocument();
  expect(screen.queryByRole('button',{name:'Begin conversation'})).not.toBeInTheDocument();
- await click('I agree — continue');expect(screen.getByRole('button',{name:'Begin conversation'})).toBeInTheDocument();
+ await click('I agree — continue');
+ if(screen.queryByLabelText('Nickname')){await userEvent.type(screen.getByLabelText('Nickname'),'Test nickname');await click('Continue');await screen.findByRole('button',{name:'Begin conversation'});}
+ expect(screen.getByRole('button',{name:'Begin conversation'})).toBeInTheDocument();
  });
 
 it('homepage preserves in-progress chat across repeated reloads until agreement',async()=>{

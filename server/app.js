@@ -48,6 +48,13 @@ export function createApp({ client, model = 'gpt-4.1-mini', provider = 'openai',
   });
   app.use(express.json({ limit: '128kb' }));
   app.get('/api/health', (req, res) => res.json({ ok: true, configured: Boolean(client), model }));
+  app.post('/api/participant', (req,res) => {
+    const {sessionId,nickname}=req.body||{};
+    if(!validSessionId(sessionId)||typeof nickname!=='string'||!nickname.trim()||nickname.trim().length>80)return res.status(400).json({error:'Enter a nickname of 1 to 80 characters.'});
+    if(!studyStore||!store)return res.status(503).json({error:'Participant storage is unavailable. Please retry.'});
+    try {studyStore.saveParticipant(sessionId,nickname.trim());store.saveParticipant(sessionId,nickname.trim());res.json({saved:true});}
+    catch {res.status(500).json({error:'Could not save your nickname. Please retry.'});}
+  });
   app.post('/api/results', (req,res) => {
     if(!store)return res.status(503).json({error:'Result storage is unavailable. Please retry later.'});
     try {

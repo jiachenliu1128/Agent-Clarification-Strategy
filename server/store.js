@@ -67,8 +67,11 @@ export function openStudyStore(path) {
     ...(m.finished !== undefined ? { finished: m.finished } : {}),
     ...(m.auto !== undefined ? { auto: m.auto } : {}),
   })));
+ const participantDb = db;
+ participantDb.exec('CREATE TABLE IF NOT EXISTS participants (participant_id TEXT PRIMARY KEY, nickname TEXT NOT NULL)');
   return {
     db,
+    saveParticipant(id,nickname) { participantDb.prepare('INSERT INTO participants (participant_id,nickname) VALUES (?,?) ON CONFLICT(participant_id) DO UPDATE SET nickname=excluded.nickname').run(id,nickname); },
     saveConversation(sessionId, scenarioId, strategy, messages) {
       saveChat.run(sessionId, scenarioId, strategy, serializeMessages(messages));
     },

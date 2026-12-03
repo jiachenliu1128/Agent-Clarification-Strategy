@@ -322,3 +322,19 @@ test('health and unknown routes do not expose secrets; dotfiles are not served',
  assert.equal((await fetch(`${url}/.env`)).status,404);
  assert.equal((await fetch(`${url}/server/index.js`)).status,404);
 });
+
+test('nickname is validated and stored under the same participant ID in both databases', async t => {
+ const studyStore=openStudyStore(':memory:');const store=openStore(':memory:');
+ t.after(()=>{studyStore.close();store.close();});
+ const server=createApp({studyStore,store}).listen(0,'127.0.0.1');
+ await new Promise(resolve=>server.once('listening',resolve));
+ t.after(()=>new Promise(resolve=>{server.close(resolve);server.closeAllConnections();}));
+ const post=nickname=>fetch(`http://127.0.0.1:${server.address().port}/api/participant`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId,nickname})});
+ assert.equal((await post('   ')).status,400);
+ assert.equal((await post('x'.repeat(81))).status,400);
+ assert.equal((await post('  Traveler  ')).status,200);
+ assert.equal((await post('Traveler')).status,200);
+ assert.deepEqual(studyStore.db.prepare('SELECT * FROM participants').all().map(row=>({...row})),[{participant_id:sessionId,nickname:'Traveler'}]);
+ store.save(sessionId,{scenario:'paris',condition:'batch'});
+ assert.equal(store.export()[0].nickname,'Traveler');
+});

@@ -13,7 +13,10 @@ export function openStore(path = databasePath) {
    submitted_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
    PRIMARY KEY(participant_id,scenario)
  ) STRICT;`);
+ const participantDb = db;
+ participantDb.exec('CREATE TABLE IF NOT EXISTS participants (participant_id TEXT PRIMARY KEY, nickname TEXT NOT NULL)');
  return {
+  saveParticipant(id,nickname) { participantDb.prepare('INSERT INTO participants (participant_id,nickname) VALUES (?,?) ON CONFLICT(participant_id) DO UPDATE SET nickname=excluded.nickname').run(id,nickname); },
   save(participantId,result) {
    const json=JSON.stringify(result);
    const previous=db.prepare('SELECT result_json FROM results WHERE participant_id=? AND scenario=?').get(participantId,result.scenario);
@@ -21,7 +24,7 @@ export function openStore(path = databasePath) {
    if(!previous)db.prepare('INSERT INTO results(participant_id,scenario,condition,result_json) VALUES (?,?,?,?)').run(participantId,result.scenario,result.condition,json);
    return {saved:true,completedScenarios:db.prepare('SELECT count(*) AS n FROM results WHERE participant_id=?').get(participantId).n};
   },
-  export() {return db.prepare('SELECT * FROM results ORDER BY submitted_at,participant_id,scenario').all().map(({result_json,...row})=>({...row,result:JSON.parse(result_json)}));},
+  export() {return db.prepare('SELECT results.*, participants.nickname FROM results LEFT JOIN participants USING (participant_id) ORDER BY submitted_at,participant_id,scenario').all().map(({result_json,...row})=>({...row,result:JSON.parse(result_json)}));},
   close(){db.close();},
  };
 }

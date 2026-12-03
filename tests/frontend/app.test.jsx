@@ -254,3 +254,19 @@ it('uses a stored shuffled order when advancing between scenarios',async()=>{
  expect(savedRequests(fetch,'/api/results')[0].result.scenario).toBe('chicago');
  expect(screen.getByText('Scenario 2 / 4')).toBeInTheDocument();
 });
+
+it.each([0,1])('preserves the draft when refusing in scenario index %s',async index=>{
+ seed({index});
+ const fetch=mockReplies({...question,questions:['Budget?']},{text:'You can skip that.',questions:index?['Your interests?']:[],finished:false},final);
+ render(<App/>);await start();
+ const input=screen.getByRole('textbox',{name:'Your message'});
+ await userEvent.type(input,'I enjoy museums and local food.');
+ await click('refuse to answer');
+ expect(input).toHaveValue('I enjoy museums and local food.');
+ await screen.findByText('You can skip that.');
+ expect(input).toHaveValue('I enjoy museums and local food.');
+ expect(requests(fetch)[1].messages.at(-1).text).toBe('I refuse to answer this question');
+ await click('Send message');await screen.findByText(final.text);
+ expect(requests(fetch)[2].messages.at(-1).text).toBe('I enjoy museums and local food.');
+ expect(input).toHaveValue('');
+});

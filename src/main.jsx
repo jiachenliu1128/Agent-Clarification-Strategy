@@ -57,7 +57,7 @@ function start(){
 function send(text,action=state.finished?'followup':'answer',refusal){
  if(!text.trim()||inflight.current||state.messages.at(-1)?.role==='user')return;
  const messages=[...state.messages,{role:'user',text,action,...(refusal?{refusedQuestion:refusal.question}:{})}];
- update({messages,turn:state.turn+1,endReason:null,...(refusal?{refused:[...(state.refused||[]),refusal.key]}:{})});setDraft('');ask(messages);
+ update({messages,turn:state.turn+1,endReason:null,...(refusal?{refused:[...(state.refused||[]),refusal.key]}:{})});if(action==='answer'||action==='followup')setDraft('');ask(messages);
 }
 function refuse(messageIndex,questionIndex,question){
  const key=`${messageIndex}:${questionIndex}`;

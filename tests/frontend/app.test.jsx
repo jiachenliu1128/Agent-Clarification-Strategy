@@ -225,3 +225,32 @@ it('homepage preserves in-progress chat across repeated reloads until agreement'
  await click('I agree — continue');expect(screen.getByRole('heading',{name:'Agent 02'})).toBeInTheDocument();
  expect(screen.getByText('My own answer.')).toBeInTheDocument();expect(fetch).not.toHaveBeenCalled();
 });
+
+it('shuffles a new participant’s scenarios once and preserves the order after reload',async()=>{
+ sessionStorage.clear();mockReplies(question);
+ const random=vi.spyOn(Math,'random').mockReturnValue(0);
+ const view=rawRender(<App/>);
+ const order=JSON.parse(sessionStorage.getItem(KEY)).scenarioOrder;
+ expect(order).toEqual(['tokyo','retirement','chicago','paris']);
+ expect(new Set(order).size).toBe(4);
+ await click('I agree — continue');
+ await userEvent.type(screen.getByLabelText('Nickname'),'Traveler');
+ await click('Continue');
+ await screen.findByRole('heading',{name:'A trip to Tokyo'});
+ await start();
+ expect(requests(fetch)[0].scenarioId).toBe('tokyo');
+ view.unmount();random.mockReturnValue(0.99);rawRender(<App/>);
+ await click('I agree — continue');
+ expect(screen.getByRole('heading',{name:'Agent 01'})).toBeInTheDocument();
+ expect(JSON.parse(sessionStorage.getItem(KEY)).scenarioOrder).toEqual(order);
+ random.mockRestore();
+});
+
+it('uses a stored shuffled order when advancing between scenarios',async()=>{
+ seed({scenarioOrder:['chicago','paris','tokyo','retirement'],stage:'survey',messages:[{role:'user',text:'Hi'}],ratings:{0:4,1:4,2:4,3:4,4:4,5:4}});
+ const fetch=mockReplies();render(<App/>);
+ await click('Next scenario');
+ await screen.findByRole('heading',{name:'A trip to Paris'});
+ expect(savedRequests(fetch,'/api/results')[0].result.scenario).toBe('chicago');
+ expect(screen.getByText('Scenario 2 / 4')).toBeInTheDocument();
+});

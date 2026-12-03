@@ -6,16 +6,29 @@ import { groupResults } from './results';
 import { readChatStream } from './chat-stream';
 import { MessageText } from './message-text';
 const KEY='clarity-study-v3';
+const scenarioIds=scenarios.map(s=>s.id);
+function shuffledScenarioOrder(){
+ const order=[...scenarioIds];
+ for(let i=order.length-1;i>0;i--){
+  const j=Math.floor(Math.random()*(i+1));
+  [order[i],order[j]]=[order[j],order[i]];
+ }
+ return order;
+}
+function validScenarioOrder(order){
+ return Array.isArray(order)&&order.length===scenarioIds.length&&new Set(order).size===scenarioIds.length&&order.every(id=>scenarioIds.includes(id));
+}
+
 function initial(){
- const empty={participantId:crypto.randomUUID(),agreedAt:null,nickname:'',index:0,stage:'home',messages:[],turn:0,finished:false,endReason:null,results:[],ratings:{},comment:''};
+ const empty={participantId:crypto.randomUUID(),agreedAt:null,nickname:'',scenarioOrder:shuffledScenarioOrder(),index:0,stage:'home',messages:[],turn:0,finished:false,endReason:null,results:[],ratings:{},comment:''};
  try{
   const saved=JSON.parse(sessionStorage.getItem(KEY));
   const validMessage=m=>m&&['user','assistant'].includes(m.role)&&typeof m.text==='string'&&(m.questions===undefined||(Array.isArray(m.questions)&&m.questions.every(q=>typeof q==='string')))&&(m.refusedQuestion===undefined||typeof m.refusedQuestion==='string');
-  if(saved&&Number.isInteger(saved.index)&&saved.index>=0&&saved.index<4&&['home','nickname','intro','chat','survey','done'].includes(saved.stage)&&Array.isArray(saved.messages)&&saved.messages.every(validMessage)&&Array.isArray(saved.results)&&saved.results.length<=4&&saved.ratings&&typeof saved.ratings==='object'&&!Array.isArray(saved.ratings)&&typeof saved.comment==='string'&&Number.isInteger(saved.turn)&&saved.turn>=0&&typeof saved.finished==='boolean'&&(saved.refused===undefined||(Array.isArray(saved.refused)&&saved.refused.every(k=>typeof k==='string'))))return {...saved,nickname:typeof saved.nickname==='string'?saved.nickname:'',participantId:saved.participantId||empty.participantId,endReason:saved.endReason||null,stage:'home',resumeStage:saved.stage==='home'?(['intro','chat','survey','done'].includes(saved.resumeStage)?saved.resumeStage:'intro'):saved.stage==='nickname'?'intro':saved.stage};
+  if(saved&&Number.isInteger(saved.index)&&saved.index>=0&&saved.index<4&&['home','nickname','intro','chat','survey','done'].includes(saved.stage)&&Array.isArray(saved.messages)&&saved.messages.every(validMessage)&&Array.isArray(saved.results)&&saved.results.length<=4&&saved.ratings&&typeof saved.ratings==='object'&&!Array.isArray(saved.ratings)&&typeof saved.comment==='string'&&Number.isInteger(saved.turn)&&saved.turn>=0&&typeof saved.finished==='boolean'&&(saved.refused===undefined||(Array.isArray(saved.refused)&&saved.refused.every(k=>typeof k==='string'))))return {...saved,scenarioOrder:validScenarioOrder(saved.scenarioOrder)?saved.scenarioOrder:[...scenarioIds],nickname:typeof saved.nickname==='string'?saved.nickname:'',participantId:saved.participantId||empty.participantId,endReason:saved.endReason||null,stage:'home',resumeStage:saved.stage==='home'?(['intro','chat','survey','done'].includes(saved.resumeStage)?saved.resumeStage:'intro'):saved.stage==='nickname'?'intro':saved.stage};
  }catch{}
  return empty;
 }
-export default function App(){const [state,setState]=useState(initial),[draft,setDraft]=useState(''),[help,setHelp]=useState(false),[reset,setReset]=useState(false);const [busy,setBusy]=useState(false),[streamText,setStreamText]=useState(''),[waitSeconds,setWaitSeconds]=useState(0),[error,setError]=useState('');const [saving,setSaving]=useState(false),[saveError,setSaveError]=useState('');const saveLock=useRef(false);const inflight=useRef(false);const bottom=useRef(null);const s=scenarios[state.index];const update=(v)=>setState(p=>({...p,...v}));useEffect(()=>{sessionStorage.setItem(KEY,JSON.stringify(state));},[state]);useEffect(()=>{bottom.current?.scrollIntoView({behavior:busy?'auto':'smooth',block:'nearest'});},[state.messages,busy,error,streamText]);
+export default function App(){const [state,setState]=useState(initial),[draft,setDraft]=useState(''),[help,setHelp]=useState(false),[reset,setReset]=useState(false);const [busy,setBusy]=useState(false),[streamText,setStreamText]=useState(''),[waitSeconds,setWaitSeconds]=useState(0),[error,setError]=useState('');const [saving,setSaving]=useState(false),[saveError,setSaveError]=useState('');const saveLock=useRef(false);const inflight=useRef(false);const bottom=useRef(null);const s=scenarios.find(scenario=>scenario.id===state.scenarioOrder[state.index]);const update=(v)=>setState(p=>({...p,...v}));useEffect(()=>{sessionStorage.setItem(KEY,JSON.stringify(state));},[state]);useEffect(()=>{bottom.current?.scrollIntoView({behavior:busy?'auto':'smooth',block:'nearest'});},[state.messages,busy,error,streamText]);
 async function ask(messages,retry=false){
  if(inflight.current)return;
  inflight.current=true;setBusy(true);setStreamText('');setWaitSeconds(0);setError('');

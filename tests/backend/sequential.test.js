@@ -31,3 +31,8 @@ test('refusals and skips count toward six, while proceeding explicitly allows an
  assert.equal(policy.mustClarify,false);
  assert.doesNotThrow(()=>validateAgentReply(final,policy));
 });
+
+test('sequential rejects multiple visible questions in one field and questions in final text',()=>{
+ assert.throws(()=>validateAgentReply({text:'',questions:['Your budget? Your dates?'],finished:false},analyzeConversation(history(0),'sequential')));
+ assert.throws(()=>validateAgentReply({text:'What else would you like?',questions:[],finished:true},analyzeConversation(history(6),'sequential')));
+});

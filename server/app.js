@@ -135,16 +135,16 @@ export function createApp({ client, model = 'gpt-4.1-mini', provider = 'openai',
     }
     const instructions = `${prompts[context.strategy]}\n\nScenario: ${context.description}
 This is a fictional research role-play. Only use participant details actually disclosed in the conversation. No budget, duration, preferences, experience, or financial circumstances are predetermined. Ask for relevant missing details according to the clarification strategy; never present undisclosed details as user facts. Financial content is educational, not professional financial advice. Do not invent current prices, rates, or verified market data.
-Return JSON matching the schema. Put all clarification questions exclusively in questions, not in text. text contains a brief introduction, acknowledgment, or recommendation. Write text as plain text with real line breaks, not Markdown or literal backslash-n sequences. finished is true when providing a recommendation or honoring a request to stop; otherwise false. No questions when finished is true.
+Return JSON matching the schema. Put all clarification questions exclusively in questions, not in text. A final recommendation must not ask any questions or invite more input. text contains a brief introduction, acknowledgment, or recommendation. Write text as plain text with real line breaks, not Markdown or literal backslash-n sequences. finished is true when providing a recommendation or honoring a request to stop; otherwise false. No questions when finished is true.
 You have ${remaining} questions left, and may ask at most ${maxQuestions} in this response. Never repeat a declined question.
-${policy.mustFinish ? 'This response must be final: set finished to true and return no questions.' : policy.mustClarify ? 'This is sequential clarification question '+(policy.questionCount+1)+' of 6. You MUST ask exactly one new question and set finished to false. Do not give the final recommendation yet, even if you already have enough information. text may only acknowledge the answer or briefly introduce the next question.' : 'If you are still clarifying, return at least one question.'}
+${policy.mustFinish ? 'This response must be final: set finished to true and return no questions.' : policy.mustClarify ? 'This is sequential clarification question '+(policy.questionCount+1)+' of 6. You MUST ask exactly one new question and set finished to false. Do not give the final recommendation yet, even if you already have enough information. Return text as an empty string. Put the single question only in questions. Do not combine independent questions in one string.' : 'If you are still clarifying, return at least one question.'}
 UI refusal events include the exact declined question. For batch, a refusal of ONE question is not submission of all answers: acknowledge it, return questions: [], finished: false, and let the user answer the remaining questions. If every batch question has been refused, or the user asks to proceed, provide a recommendation with stated limitations and finished: true. Do not introduce new batch questions. For sequential, skip the declined information and ask the next relevant question within budget, and finish only after all six question turns or an explicit request to proceed.
 If the user requests proceeding or stopping, return no questions. Do not invite follow-up messages after a final recommendation.`;
     try {
       const input = messages.map(m => ({ role: m.role, content: [m.refusedQuestion ? `Regarding question: ${m.refusedQuestion}` : '', m.text, ...(m.questions || [])].filter(Boolean).join('\n') }));
       const schema = {
           type: 'object', additionalProperties: false,
-          properties: { text: { type: 'string' }, questions: { type: 'array', items: { type: 'string' }, minItems: policy.mustClarify ? 1 : 0, maxItems: maxQuestions }, finished: { type: 'boolean', ...(policy.mustClarify ? { enum: [false] } : policy.mustFinish ? { enum: [true] } : {}) } },
+          properties: { text: { type: 'string', ...(policy.mustClarify ? { enum: [''] } : {}) }, questions: { type: 'array', items: { type: 'string' }, minItems: policy.mustClarify ? 1 : 0, maxItems: maxQuestions }, finished: { type: 'boolean', ...(policy.mustClarify ? { enum: [false] } : policy.mustFinish ? { enum: [true] } : {}) } },
           required: ['text', 'questions', 'finished'],
         };
       let outputText;
@@ -173,7 +173,7 @@ If the user requests proceeding or stopping, return no questions. Do not invite 
           for await (const chunk of completion) {
             outputText += chunk.choices?.[0]?.delta?.content || '';
             if (chunk.choices?.[0]?.finish_reason) finishReason = chunk.choices[0].finish_reason;
-            const visible = streamedText(outputText);
+            const visible = context.strategy === 'sequential' ? '' : streamedText(outputText);
             if (visible.length > shown.length) {
               res.write(`${JSON.stringify({ type: 'delta', text: visible.slice(shown.length) })}\n`);
               shown = visible;
@@ -198,7 +198,7 @@ If the user requests proceeding or stopping, return no questions. Do not invite 
           for await (const event of response) {
             if (event.type === 'response.output_text.delta') {
               outputText += event.delta || '';
-              const visible = streamedText(outputText);
+              const visible = context.strategy === 'sequential' ? '' : streamedText(outputText);
               if (visible.length > shown.length) {
                 res.write(`${JSON.stringify({ type: 'delta', text: visible.slice(shown.length) })}\n`);
                 shown = visible;
@@ -216,6 +216,12 @@ If the user requests proceeding or stopping, return no questions. Do not invite 
       const reply = JSON.parse(outputText);
       if (typeof reply.text === 'string') reply.text = reply.text.replace(/\\n/g, '\n');
       if (Array.isArray(reply.questions)) reply.questions = reply.questions.map(q => typeof q === 'string' ? q.replace(/^\s*\d+[.)]\s*/, '').trim() : q);
+      // Completion is a backend state transition, never the model's decision.
+      if (context.strategy === 'sequential') {
+        reply.finished = policy.mustFinish;
+        // Display clarification solely from the counted questions array.
+        if (policy.mustClarify) reply.text = '';
+      }
       validateAgentReply(reply, policy);
       try { studyStore?.saveConversation(req.body.sessionId, req.body.scenarioId, context.strategy, [...messages, { role: 'assistant', text: reply.text, questions: reply.questions, finished: reply.finished }]); }
       catch {

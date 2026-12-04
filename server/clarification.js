@@ -46,6 +46,7 @@ export function analyzeConversation(messages, strategy) {
     last.action === 'proceed' || (strategy === 'batch' &&
       (last.action === 'skip' || (questionCount > 0 && !batchRefusalPending)));
   return {
+    strategy,
     asked,
     questionCount,
     remaining: QUESTION_LIMIT - questionCount,
@@ -65,6 +66,10 @@ export function validateAgentReply(reply, policy) {
       (policy.mustFinish && !reply.finished) ||
       (policy.mustClarify && (reply.finished || reply.questions.length !== 1)) ||
       (!reply.finished && !reply.questions.length)) throw new Error('Invalid model output');
+  if (policy.strategy === 'sequential') {
+    if (/[?？]/u.test(reply.text)) throw new Error('Questions must only appear in the question field.');
+    if (reply.questions.some(question => (question.match(/[?？]/gu) || []).length > 1)) throw new Error('Only one question is allowed per turn.');
+  }
   const newQuestions = new Set();
   for (const question of reply.questions) {
     const key = normalizeQuestion(question);

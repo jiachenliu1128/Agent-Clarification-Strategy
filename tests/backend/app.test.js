@@ -363,3 +363,38 @@ test('completed conversations reject follow-ups without calling the model',async
  const stream=await post.stream(body);assert.equal(stream.status,400);
  assert.equal(calls,0);
 });
+
+test('sequential counts refused and answered questions equally and cannot display a seventh question',async t=>{
+ let call=0;
+ const post=await serve(t,{client:{responses:{create:async body=>{
+  call++;
+  if(call<=6){
+   assert.equal(body.text.format.schema.properties.questions.minItems,1);
+   assert.deepEqual(body.text.format.schema.properties.text.enum,['']);
+   return result({text:'An uncounted question? Another question?',questions:[`Detail ${call}?`],finished:true});
+  }
+  return result({text:'The final recommendation.',questions:[],finished:false});
+ }}}});
+ const messages=[{role:'user',text:'Tokyo trip.',action:'opening'}];
+ for(let i=1;i<=6;i++){
+  const response=await post({scenarioId:'tokyo',messages});
+  assert.equal(response.status,200);
+  assert.deepEqual(response.body,{text:'',questions:[`Detail ${i}?`],finished:false});
+  messages.push({role:'assistant',...response.body},{role:'user',text:i%2?'I refuse to answer this question':'Answer.',action:i%2?'refuse':'answer',...(i%2?{refusedQuestion:`Detail ${i}?`}:{})});
+ }
+ const response=await post({scenarioId:'tokyo',messages});
+ assert.equal(response.status,200);
+ assert.deepEqual(response.body,{text:'The final recommendation.',questions:[],finished:true});
+ assert.equal(call,7); // Six question replies, then one recommendation; no seventh question.
+});
+
+test('sequential streaming withholds unvalidated text and rejects questions in the final recommendation',async t=>{
+ const post=await serve(t,{provider:'jetstream',client:{chat:{completions:{create:async()=> (async function*(){
+  yield {choices:[{delta:{content:JSON.stringify({text:'Would you like more advice?',questions:[],finished:true})},finish_reason:'stop'}]};
+ })()}}}});
+ const messages=[{role:'user',text:'Tokyo trip.',action:'opening'}];
+ for(let i=1;i<=6;i++)messages.push({role:'assistant',text:'',questions:[`Detail ${i}?`],finished:false},{role:'user',text:'Skip.',action:'skip'});
+ const response=await post.stream({scenarioId:'tokyo',messages});
+ assert.equal(response.events.some(event=>event.type==='delta'||event.type==='done'),false);
+ assert.equal(response.events.at(-1).type,'error');
+});
